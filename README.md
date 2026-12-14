@@ -35,7 +35,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/latest).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.1).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP and choose **Extract All**.
@@ -69,4 +69,5 @@ The walkthrough shows the controls and reading layout with original Japanese aud
 If something goes wrong, open an issue with what happened, what you expected, and your Windows version. Mention whether you used the desktop app or Netflix extension. Please avoid sharing account details or private conversations.
 
 For development and third-party credits, see [the development notes](docs/DEVELOPMENT.md), [dictionary credits](Meanings.md), and the included license notices.
+
 

@@ -60,3 +60,4 @@ Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
 "@ | Set-Content "$Destination/READ ME FIRST.txt" -Encoding ascii
+Copy-Item -LiteralPath "$PSScriptRoot/../docs/COMPONENTS.md" -Destination "$Destination/licenses/COMPONENTS.md"
