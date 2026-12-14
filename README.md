@@ -33,11 +33,24 @@ Press **Ctrl + Alt + K** to hide or restore the bar. If that shortcut is unavail
 
 The three-dot menu also lets you turn English on or off, review recent lines, and choose **Confirmed captions only** for fewer changing words.
 
-## Can I download and run this?
+## Download for Windows
 
-This repository contains the project source. A complete, ready-to-use Windows download is not included yet. Downloading the source ZIP alone will not give you a working app. The speech models, dictionaries, and supporting files need to be prepared separately.
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/latest).
 
-Kiku currently targets Windows 64-bit. The desktop version has been developed with an NVIDIA graphics card. Performance on other computers is still being tested.
+1. Download **Kiku-Windows-x64-beta.zip** from the release.
+2. Right-click the ZIP and choose **Extract All**.
+3. Open the extracted folder and double-click **Start Kiku.cmd**.
+4. Wait for **Ready**, play Japanese audio, and click **Listen**.
+
+Keep the extracted folders together. No Python, Rust, API key, or separate model download is needed. Close Kiku and delete the folder to uninstall.
+
+This download is for Windows 10/11 64-bit on an Intel or AMD processor. It uses the CPU and does not require an NVIDIA graphics card. It was tested on the development PC. Other processors and clean Windows installations have not yet been validated.
+
+**Captions can lag several seconds behind speech on CPU.** Recognition and translations are still experimental.
+
+The app is unsigned, so Windows may show a warning. Verify that the download came from this repository and only run it if you trust the source. Each release includes a SHA256 checksum.
+
+The source ZIP offered by GitHub is for development. Choose the named Windows ZIP for the ready-to-run app.
 
 ## Netflix option
 
@@ -56,3 +69,4 @@ The walkthrough shows the controls and reading layout with original Japanese aud
 If something goes wrong, open an issue with what happened, what you expected, and your Windows version. Mention whether you used the desktop app or Netflix extension. Please avoid sharing account details or private conversations.
 
 For development and third-party credits, see [the development notes](docs/DEVELOPMENT.md), [dictionary credits](Meanings.md), and the included license notices.
+
