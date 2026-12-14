@@ -102,6 +102,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media(min-width:851px) and (max-width:1190px){.land{bottom:90px}.scene:after{content:"";position:absolute;bottom:0;right:0;width:100%;height:91px;background:#123f3f;clip-path:polygon(0 0,100% 0,100% 100%,30% 100%)}}
 @media(max-width:560px){.scene{aspect-ratio:.91}.land{height:auto}.scene:after{position:absolute;content:"";bottom:0;right:0;width:100%;height:12%;background:#123f3f}}
+#demo{padding:clamp(48px,7vw,100px) 0;border-bottom:1px solid #172d3830;display:grid;grid-template-columns:1fr 1.85fr;align-items:center;gap:6%}
+#demo video{width:100%;display:block;aspect-ratio:16/9;border-radius:18px;background:#172d38;box-shadow:0 12px 30px #172d381c}
+#demo p{margin:18px 0}#demo .tag{margin-bottom:18px}#demo a{text-decoration:underline;text-underline-offset:4px;font-weight:750}
+@media(max-width:850px){#demo{grid-template-columns:1fr;gap:24px}#demo video{border-radius:12px}}
 </style><body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="mark" viewBox="0 0 42 42"><rect width="42" height="42" rx="14" fill="#ed513e"/><path d="M9 19v5m6-12v18m6-22v26m6-20v14m6-10v6" stroke="white" stroke-width="3.5" stroke-linecap="round"/></symbol>
@@ -114,7 +118,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <div class="intro wrap"><div class="tag">Windows beta · Free to use</div>
 <h1>Learn Japanese<br><span>as you watch.</span></h1>
 <p>Turn the dialogue in your favorite shows into color-coded Japanese captions, pronunciation, and English meanings.</p>
-<div class="actions"><a class="pill primary" id="download" href="https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.1/Kiku-Windows-x64-beta.zip"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M1 4l9-1.3v8.5H1zm11-1.6L23 1v10.2H12zM1 13h9v8.4L1 20zm11 0h11v10l-11-1.4z"/></svg>Get Kiku for Windows</a><a class="textlink" href="#how"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" stroke="currentColor" fill="none" stroke-width="1.6"/><path d="M16 9v14m-6-6 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></svg>How it works</a></div></div><div class="scene" aria-hidden="true"><svg class="land" viewBox="0 0 800 680" preserveAspectRatio="xMaxYMax meet">
+<div class="actions"><a class="pill primary" id="download" href="https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.1/Kiku-Windows-x64-beta.zip"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M1 4l9-1.3v8.5H1zm11-1.6L23 1v10.2H12zM1 13h9v8.4L1 20zm11 0h11v10l-11-1.4z"/></svg>Get Kiku for Windows</a><a class="textlink" href="#demo"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" stroke="currentColor" fill="none" stroke-width="1.6"/><path d="M12 9.5 23 16l-11 6.5Z" fill="currentColor"/></svg>Watch demo</a></div></div><div class="scene" aria-hidden="true"><svg class="land" viewBox="0 0 800 680" preserveAspectRatio="xMaxYMax meet">
 <defs>
 <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#89d9ef"/><stop offset=".65" stop-color="#ffe6b3"/></linearGradient>
 <linearGradient id="ocean" x2="0" y2="1"><stop stop-color="#45bfc4"/><stop offset="1" stop-color="#16778c"/></linearGradient>
@@ -164,6 +168,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <g stroke="#1f444c" stroke-width="3" fill="none" stroke-linecap="round"><path d="M136 230q13-5 21 6 5-13 20-14m0-20q9-3 15 4 4-9 13-10m-88 60q7-3 12 3 4-7 12-8"/></g>
 </svg></div>
 <div class="sample"><div class="words" id="words"></div><div class="between"><span id="meaning" aria-live="polite"></span><div class="controls"><button class="circle" aria-label="Previous phrase" id="prev"><svg style="transform:rotate(180deg)"><use href="#next"/></svg></button><button class="circle" aria-label="Next phrase" id="nextPhrase"><svg><use href="#next"/></svg></button></div></div></div></div><section class="study" id="how"><div class="wrap"><div><h2>One word.<br><span>Four ways to read it.</span></h2><p>Click Listen while a show plays. Follow a color down from the Japanese word to its hiragana, pronunciation, and meaning. Try tapping a word in the preview above.</p></div><canvas aria-label="The word 電車 appears with its reading でんしゃ, pronunciation densha, and meaning train."></canvas></div></section>
+<section id="demo" class="wrap" aria-labelledby="demo-title">
+<div><div class="tag">38 seconds · Windows beta</div><h2 id="demo-title">Kiku in action</h2>
+<p>Start listening, move the captions, and follow one Japanese word through all four rows.</p>
+<p class="note">This walkthrough uses staged controls and manually corrected captions. Live results can vary.</p>
+<a href="kiku-demo.mp4" download="Kiku-In-Action.mp4">Download the video ↓</a></div>
+<video controls playsinline preload="none" poster="kiku-demo.jpg" aria-label="Kiku Windows walkthrough"><source src="kiku-demo.mp4" type="video/mp4"><track kind="captions" src="kiku-demo.vtt" srclang="en" label="English">Your browser cannot play this video. Use the download link.</video>
+</section>
 <section id="kits" class="wrap section"><h2>Build your study kit.</h2><p>Choose how much practice you want. All three kits are free, and each includes Kiku for Windows.</p><div class="grid"></div></section>
 <section class="wrap faq" id="faq"><h2>Common questions</h2>
 <details><summary>How do I start watching with Kiku?</summary><p>Download the Windows ZIP (355 MB), choose Extract All, and open Start Kiku.cmd. When the toolbar says Ready, play Japanese audio and click Listen. Drag the bar to move your captions. Ctrl + Alt + K hides or restores the bar.</p></details>

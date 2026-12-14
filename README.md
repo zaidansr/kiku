@@ -6,6 +6,14 @@ Kiku adds a small floating caption window to your Windows desktop. It listens to
 
 **Kiku is in beta.** Captions, translations, and word colors can be wrong. Music, fast speech, names, and overlapping voices can confuse it. It is still being improved.
 
+## [Watch Kiku in action · 38 seconds](https://zaidansr.github.io/kiku/#demo)
+
+[![Watch the Kiku walkthrough showing color-coded Japanese captions over an anime scene](docs/kiku-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
+
+See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
+
+[Open the MP4 directly](https://zaidansr.github.io/kiku/kiku-demo.mp4)
+
 ## What you see
 
 - The Japanese dialogue.
@@ -59,10 +67,6 @@ There is also an experimental Edge extension for Netflix. It adds readings and m
 ## Privacy
 
 The current app processes audio and text on your computer. It does not save recordings. Recent captions stay in memory while the app is open. It listens to the default sound output, so audio from other apps may also appear in the captions.
-
-## Watch the walkthrough
-
-The walkthrough shows the controls and reading layout with original Japanese audio from an archival anime. Its captions were manually corrected and its interactions were staged. Actual live recognition can be less accurate and slower.
 
 ## Help improve Kiku
 
