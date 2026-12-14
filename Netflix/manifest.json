@@ -1,0 +1,15 @@
+{
+ "manifest_version":3,
+ "name":"Kiku • Japanese for Netflix",
+ "description":"Match Japanese subtitles to hiragana and rōmaji locally. Alt+K to toggle, Alt+Plus or Alt+Minus to resize.",
+ "version":"1.0.0",
+ "content_scripts":[
+  {"matches":["https://www.netflix.com/*"],"js":["reader.js","alignment.js","sentence.js","captions.js"],"css":["kiku.css"],"run_at":"document_idle"}
+ ],
+ "web_accessible_resources":[{"matches":["https://www.netflix.com/*"],"resources":["kiku.wasm","readings.bin","matrix.bin"]}],
+ "content_security_policy":{"extension_pages":"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"},
+ "permissions":["storage","nativeMessaging"],"background":{"service_worker":"bridge.js"},
+ "action":{"default_title":"Kiku settings","default_popup":"settings.html"}
+}
+
+

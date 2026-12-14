@@ -1,0 +1,575 @@
+use crate::{
+    live::{Event, Live},
+    paint::{self, wide, WIDTH},
+    reading::Reader,
+};
+use anyhow::{ensure, Result};
+use std::{
+    cell::Cell,
+    mem::zeroed,
+    path::PathBuf,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+thread_local! {static CLICK:Cell<i32>=const{Cell::new(-1)}; static DRAG:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let x = l as i16 as i32;
+    let y = (l >> 16) as i16 as i32;
+    match msg {
+        WM_LBUTTONDOWN => {
+            if x < 185 {
+                SetCapture(hwnd);
+                DRAG.set(Some((x, y)))
+            } else {
+                CLICK.set(x)
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if let Some((dx, dy)) = DRAG.get() {
+                let mut r = zeroed();
+                GetWindowRect(hwnd, &mut r);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left + x - dx,
+                    r.top + y - dy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            0
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            DRAG.set(None);
+            if msg == WM_LBUTTONUP {
+                ReleaseCapture();
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            CLICK.set(410);
+            0
+        }
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+pub unsafe fn error(s: &str) {
+    MessageBoxW(
+        null_mut(),
+        wide(s).as_ptr(),
+        wide("Kiku").as_ptr(),
+        MB_OK | MB_ICONERROR | MB_TOPMOST,
+    );
+}
+unsafe fn clipboard(bar: HWND, s: &str) {
+    if OpenClipboard(bar) == 0 {
+        return;
+    }
+    let v = wide(s);
+    let handle = GlobalAlloc(GMEM_MOVEABLE, v.len() * 2);
+    if !handle.is_null() {
+        let p = GlobalLock(handle);
+        if !p.is_null() {
+            std::ptr::copy_nonoverlapping(v.as_ptr(), p.cast(), v.len());
+            GlobalUnlock(handle);
+            EmptyClipboard();
+            if SetClipboardData(13, handle).is_null() {
+                GlobalFree(handle);
+            }
+        } else {
+            GlobalFree(handle);
+        }
+    }
+    CloseClipboard();
+}
+type Row = (String, String);
+#[derive(Default)]
+struct UpdateTimes(std::collections::VecDeque<Duration>);
+impl UpdateTimes {
+    fn record(&mut self, elapsed: Duration) {
+        self.0.push_front(elapsed);
+        self.0.truncate(60);
+    }
+    fn label(&self) -> String {
+        let mut times: Vec<_> = self.0.iter().copied().collect();
+        if times.is_empty() {
+            return "Caption processing · waiting for speech".into();
+        }
+        times.sort_unstable();
+        let n = times.len();
+        let median = if n % 2 == 0 {
+            (times[n / 2] + times[n / 2 - 1]) / 2
+        } else {
+            times[n / 2]
+        };
+        format!(
+            "Caption processing · {} ms median · {} updates",
+            median.as_millis(),
+            n
+        )
+    }
+}
+
+#[test]
+fn rolling_processing_time() {
+    let mut times = UpdateTimes::default();
+    assert!(times.label().contains("waiting"));
+    times.record(Duration::from_millis(999));
+    for millis in 1..=60 {
+        times.record(Duration::from_millis(millis));
+    }
+    assert!(times.label().contains("30 ms median · 60 updates"));
+}
+
+unsafe fn options(
+    bar: HWND,
+    history: &[Row],
+    english: bool,
+    shortcut: Option<&str>,
+    times: &UpdateTimes,
+    confirmed: bool,
+) -> i32 {
+    let menu = CreatePopupMenu();
+    let add = |id, flags, s: &str| {
+        AppendMenuW(menu, flags, id, wide(s).as_ptr());
+    };
+    add(
+        1,
+        if english { MF_CHECKED } else { 0 },
+        "English translation",
+    );
+    add(
+        8,
+        if confirmed { MF_CHECKED } else { 0 },
+        "Confirmed captions only",
+    );
+    add(2, 0, "Copy caption");
+    add(3, 0, "Return to live captions");
+    if let Some(keys) = shortcut {
+        add(6, 0, &format!("Hide toolbar\t{keys}"));
+    } else {
+        add(6, MF_GRAYED, "Toolbar shortcuts in use");
+    }
+    add(4, MF_SEPARATOR, "");
+    add(7, MF_GRAYED, &times.label());
+    add(5, MF_GRAYED, "Recent captions");
+    for (i, row) in history.iter().enumerate().rev().take(12) {
+        add(i + 10, 0, &row.0.replace('&', "&&"));
+    }
+    let mut p = zeroed();
+    GetCursorPos(&mut p);
+    SetForegroundWindow(bar);
+    let choice = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTALIGN,
+        p.x,
+        p.y,
+        0,
+        bar,
+        null(),
+    );
+    DestroyMenu(menu);
+    choice
+}
+unsafe fn area(hwnd: HWND) -> RECT {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as _;
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+    mi.rcWork
+}
+
+pub unsafe fn run(dir: PathBuf) -> Result<()> {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    paint::init();
+    let reader = Reader::open(&dir)?;
+    let name = wide("KikuRustOverlay");
+    let title = wide("Kiku • Rust");
+    let existing = FindWindowW(name.as_ptr(), title.as_ptr());
+    if !existing.is_null() {
+        SetForegroundWindow(existing);
+        return Ok(());
+    }
+    let mut wc: WNDCLASSW = zeroed();
+    wc.lpfnWndProc = Some(handler);
+    wc.lpszClassName = name.as_ptr();
+    wc.hInstance = GetModuleHandleW(null());
+    wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
+    ensure!(RegisterClassW(&wc) != 0, "Window registration failed");
+    let window = |style, label: &[u16]| {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | style,
+            name.as_ptr(),
+            label.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            WIDTH,
+            50,
+            null_mut(),
+            null_mut(),
+            wc.hInstance,
+            null(),
+        )
+    };
+    let bar = window(0, &title);
+    let sub = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("Kiku captions"));
+    let recent = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("Kiku history"));
+    ensure!(
+        !bar.is_null() && !sub.is_null() && !recent.is_null(),
+        "Failed to create overlay"
+    );
+    let shortcut = [
+        (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+K"),
+        (MOD_ALT | MOD_SHIFT, "Alt+Shift+K"),
+    ]
+    .into_iter()
+    .find_map(|(mods, label)| {
+        (RegisterHotKey(bar, 1, mods | MOD_NOREPEAT, b'K' as u32) != 0).then_some(label)
+    });
+    let mut bar_hidden = false;
+    let screen = area(bar);
+    let mut bx = (screen.right + screen.left - WIDTH) / 2;
+    let mut by = screen.top + 24;
+    SetWindowPos(
+        bar,
+        null_mut(),
+        bx,
+        by,
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    let mut live = Live::new(dir, bar as usize);
+    let mut ready = false;
+    let mut hide = false;
+    let mut level = 0.;
+    let mut size = 23f32;
+    let mut history: Vec<Row> = vec![];
+    let report_layout = std::env::args().nth(1).as_deref() == Some("--check-layout");
+    let mut layout_log = String::new();
+    if report_layout {
+        history.push(("こんにちは".into(), String::new()));
+    }
+    let mut sidebar = paint::Sidebar::default();
+    let mut history_cache = None;
+    let mut current_cache = paint::LiveCaption::default();
+    let mut review: Option<Row> = None;
+    paint::LiveCaption::warm(&reader);
+    let mut shown = if report_layout {
+        (
+            "あんたたち何してるの?".to_owned(),
+            "What are you guys doing?".to_owned(),
+        )
+    } else {
+        Row::default()
+    };
+    let mut last = None::<Instant>;
+    let mut dirty = true;
+    let mut changed = true;
+    let mut msg: MSG = zeroed();
+    let mut times = UpdateTimes::default();
+    let mut confirmed = false;
+    'outer: loop {
+        let mut caption_input = None;
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                break 'outer;
+            }
+            if msg.message == WM_HOTKEY && msg.wParam == 1 {
+                bar_hidden = !bar_hidden;
+                if bar_hidden {
+                    ShowWindow(bar, SW_HIDE);
+                }
+                dirty = true;
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let id = live.id();
+        for event in live.events.try_iter() {
+            match event {
+                Event::Ready => {
+                    ready = true;
+                    dirty = true;
+                }
+                Event::Error(n, s) if n == 0 || n == id => {
+                    live.stop();
+                    error(&s);
+                    dirty = true;
+                    if n == 0 {
+                        break 'outer;
+                    }
+                }
+                Event::Level(n, v) if n == id => {
+                    if (v - level).abs() > 0.04 {
+                        level = v;
+                        dirty = true;
+                    }
+                }
+                Event::Caption(n, s, end, immediate, timing) if n == id => {
+                    if confirmed && !end {
+                        continue;
+                    }
+                    if s != shown.0 {
+                        caption_input = Some(timing.due);
+                        changed |= review.is_none();
+                        shown = (s, String::new());
+                    }
+                    if let Some(en) = immediate {
+                        changed |= review.is_none() && shown.1 != en;
+                        shown.1 = en;
+                    }
+                    last = Some(Instant::now());
+                    if end && !shown.0.is_empty() {
+                        history.push(shown.clone());
+                        if history.len() > 100 {
+                            history.remove(0);
+                        }
+                    }
+                }
+                Event::Preview(n, source, s)
+                    if !confirmed && n == id && live.translate() && shown.0 == source =>
+                {
+                    changed |= review.is_none() && shown.1 != s;
+                    shown.1 = s;
+                }
+                Event::English(n, source, s) if n == id => {
+                    if shown.0 == source {
+                        changed |= shown.1 != s;
+                        shown.1 = s.clone();
+                    }
+                    if let Some(row) = history.iter_mut().rev().find(|r| r.0 == source) {
+                        changed |= row.1 != s;
+                        row.1 = s;
+                    }
+                }
+                Event::TranslationUnavailable(n) if n == id && live.translate() => {
+                    live.flip();
+                    dirty = true;
+                    changed = true;
+                    error("English translation is unavailable. Keep the translator folder beside the app folder. Japanese captions will continue.");
+                }
+                _ => {}
+            }
+        }
+        let click = CLICK.replace(-1);
+        if click >= 0 {
+            match click {
+                0..=278 => {
+                    if id != 0 {
+                        live.stop();
+                        level = 0.;
+                    } else if ready {
+                        times = UpdateTimes::default();
+                        live.start();
+                        review = None;
+                        shown = Row::default();
+                        last = None;
+                    }
+                }
+                279..=332 => hide = !hide,
+                333..=365 => size = (size - 2.).max(16.),
+                366..=398 => size = (size + 2.).min(56.),
+                399..=436 => {
+                    match options(bar, &history, live.translate(), shortcut, &times, confirmed) {
+                        8 => {
+                            confirmed = !confirmed;
+                            if confirmed {
+                                shown = history.last().cloned().unwrap_or_default();
+                            }
+                        }
+                        6 if shortcut.is_some() => {
+                            bar_hidden = true;
+                            ShowWindow(bar, SW_HIDE);
+                        }
+                        1 => live.flip(),
+                        2 => {
+                            let row = review.as_ref().unwrap_or(&shown);
+                            let words = reader.words(&row.0);
+                            let line = |j: usize| {
+                                words
+                                    .iter()
+                                    .map(|w| w[j].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            };
+                            clipboard(
+                                bar,
+                                format!(
+                                    "{}\r\n{}\r\n{}\r\n{}\r\n{}",
+                                    row.0,
+                                    line(1),
+                                    line(2),
+                                    line(3),
+                                    row.1
+                                )
+                                .trim(),
+                            );
+                        }
+                        3 => review = None,
+                        i if i >= 10 => review = history.get(i as usize - 10).cloned(),
+                        _ => {}
+                    }
+                }
+                _ => break 'outer,
+            }
+            changed = true;
+            dirty = true;
+        }
+        if last.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+            last = None;
+            shown = Row::default();
+            changed = true;
+        }
+        let mut rect = zeroed();
+        GetWindowRect(bar, &mut rect);
+        let moved = rect.left != bx || rect.top != by;
+        if moved {
+            bx = rect.left;
+            by = rect.top;
+        }
+        if dirty && !bar_hidden {
+            let state = if !ready {
+                "Warming up…"
+            } else if review.is_some() {
+                "Review"
+            } else if live.id() > 0 {
+                "Listening"
+            } else {
+                "Ready"
+            };
+            paint::toolbar(state, live.id() != 0, hide, level).show(bar, bx, by);
+            dirty = false;
+        }
+        if changed || moved {
+            let r = area(bar);
+            let row = review.as_ref().unwrap_or(&shown);
+            if !hide && review.is_none() {
+                sidebar.archive(&mut current_cache, history.last(), &row.0);
+            }
+            let active_width = WIDTH.min(r.right - r.left);
+            let x = bx.clamp(r.left, r.right - active_width);
+            let mut top = by + 58;
+            let bottom = r.bottom - 12;
+            if hide || row.0.is_empty() {
+                ShowWindow(sub, SW_HIDE);
+                current_cache = paint::LiveCaption::default();
+            } else {
+                let en = if live.translate() { row.1.as_str() } else { "" };
+                let (image, height) = current_cache.render(&reader, &row.0, en, active_width, size);
+                let y = by.min((r.bottom - 70 - height).max(r.top)).max(r.top);
+                if y != by {
+                    by = y;
+                    SetWindowPos(
+                        bar,
+                        null_mut(),
+                        bx,
+                        by,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                }
+                image.show(sub, x, by + 58);
+                // Count only changed Japanese text actually sent to the live
+                // window. Exclude menu interactions, review and hidden lines.
+                if review.is_none() && click < 0 {
+                    if let Some(input) = caption_input {
+                        times.record(input.elapsed());
+                    }
+                }
+                top = by + 58 + height + 16;
+            }
+            let mut rows: Vec<_> = history
+                .iter()
+                .rev()
+                .skip(usize::from(
+                    history.last().is_some_and(|old| old.0 == row.0),
+                ))
+                .take(((bottom - top).max(0) / 90 + 1) as usize)
+                .cloned()
+                .collect();
+            rows.reverse();
+            if !live.translate() {
+                for row in &mut rows {
+                    row.1.clear()
+                }
+            }
+            if hide || review.is_some() || rows.is_empty() || bottom - top < 90 {
+                ShowWindow(recent, SW_HIDE);
+                history_cache = None;
+            } else {
+                let key = (rows, x, top, active_width, bottom - top, size);
+                if history_cache.as_ref() != Some(&key) {
+                    sidebar
+                        .render(&reader, &key.0, active_width, bottom - top, size)
+                        .show(recent, x, top);
+                    history_cache = Some(key);
+                }
+            }
+            changed = false;
+            if report_layout {
+                let mut output = format!("shortcut={shortcut:?}\n");
+                for (name, hwnd) in [("toolbar", bar), ("live", sub), ("history", recent)] {
+                    let mut bounds = zeroed();
+                    GetWindowRect(hwnd, &mut bounds);
+                    output += &format!(
+                        "{name} x={} y={} width={} height={} visible={}\n",
+                        bounds.left,
+                        bounds.top,
+                        bounds.right - bounds.left,
+                        bounds.bottom - bounds.top,
+                        IsWindowVisible(hwnd)
+                    );
+                }
+                if layout_log.is_empty() {
+                    layout_log = output;
+                    SetWindowPos(
+                        bar,
+                        null_mut(),
+                        screen.left + 24,
+                        screen.top + (screen.bottom - screen.top) / 3,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                    changed = true;
+                } else {
+                    layout_log.push_str(&output);
+                    std::fs::write("work/kiku-layout.txt", layout_log)?;
+                    break 'outer;
+                }
+            }
+        }
+        MsgWaitForMultipleObjects(
+            0,
+            null(),
+            0,
+            if live.id() != 0 { 12 } else { 50 },
+            QS_ALLINPUT,
+        );
+    }
+    live.stop();
+    if shortcut.is_some() {
+        UnregisterHotKey(bar, 1);
+    }
+    DestroyWindow(recent);
+    DestroyWindow(sub);
+    DestroyWindow(bar);
+    Ok(())
+}

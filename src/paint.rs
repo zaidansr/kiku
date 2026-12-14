@@ -1,0 +1,660 @@
+use crate::reading::Word;
+use std::{
+    mem::zeroed,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Gdi::*, GdiPlus::*},
+    UI::WindowsAndMessaging::*,
+};
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+// GDI+ paths own the glyph geometry. The same shape is measured, then
+// drawn again as partial captions grow, with different positions and colors.
+struct Glyphs {
+    path: *mut GpPath,
+    bounds: RectF,
+}
+impl Drop for Glyphs {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDeletePath(self.path);
+        }
+    }
+}
+type Paths = std::collections::HashMap<(String, u32, bool, bool), Glyphs>;
+thread_local! {
+    static PATHS: std::cell::RefCell<Paths> = std::cell::RefCell::new(Paths::new());
+    #[cfg(test)]
+    static UNCACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub struct Canvas {
+    pixels: *const u8,
+    g: *mut GpGraphics,
+    b: *mut GpBitmap,
+    font: *mut GpFontFamily,
+    ui: *mut GpFontFamily,
+    dc: HDC,
+    old: HGDIOBJ,
+    bitmap: HBITMAP,
+    w: i32,
+    h: i32,
+}
+pub unsafe fn init() {
+    let mut opts: GdiplusStartupInput = zeroed();
+    opts.GdiplusVersion = 1;
+    let mut token = 0;
+    assert_eq!(GdiplusStartup(&mut token, &opts, null_mut()), 0);
+}
+impl Canvas {
+    pub unsafe fn new(w: i32, h: i32) -> Self {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biPlanes = 1;
+        let mut pixels = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+        let old = SelectObject(dc, bitmap);
+        let mut b = null_mut();
+        let mut g = null_mut();
+        assert_eq!(
+            GdipCreateBitmapFromScan0(w, h, 4 * w, 0xe200b, pixels.cast(), &mut b),
+            0
+        );
+        GdipGetImageGraphicsContext(b.cast(), &mut g);
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let mut font = null_mut();
+        let mut ui = null_mut();
+        GdipCreateFontFamilyFromName(wide("Yu Gothic UI").as_ptr(), null_mut(), &mut font);
+        GdipCreateFontFamilyFromName(wide("Segoe UI").as_ptr(), null_mut(), &mut ui);
+        if font.is_null() {
+            GdipCreateFontFamilyFromName(wide("Meiryo").as_ptr(), null_mut(), &mut font);
+        }
+        Self {
+            pixels: pixels.cast(),
+            g,
+            b,
+            font,
+            ui,
+            dc,
+            old,
+            bitmap,
+            w,
+            h,
+        }
+    }
+    pub unsafe fn export(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        GdipFlush(self.g, 1);
+        std::fs::write(
+            path,
+            std::slice::from_raw_parts(self.pixels, (self.w * self.h * 4) as usize),
+        )
+    }
+    unsafe fn fill(&self, path: *mut GpPath, col: u32) {
+        let mut brush = null_mut();
+        GdipCreateSolidFill(col, &mut brush);
+        GdipFillPath(self.g, brush.cast(), path);
+        GdipDeleteBrush(brush.cast());
+    }
+    pub unsafe fn pill(&self, x: f32, y: f32, w: f32, h: f32, color: u32) {
+        let mut p = null_mut();
+        GdipCreatePath(FillModeWinding, &mut p);
+        GdipAddPathArc(p, x, y, h, h, 90., 180.);
+        GdipAddPathArc(p, x + w - h, y, h, h, -90., 180.);
+        GdipClosePathFigure(p);
+        self.fill(p, color);
+        GdipDeletePath(p);
+    }
+    pub unsafe fn text(
+        &self,
+        s: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        col: u32,
+        bold: bool,
+        outline: bool,
+    ) -> f32 {
+        if s.is_empty() {
+            return 0.;
+        }
+        PATHS.with_borrow_mut(|paths| {
+            #[cfg(test)]
+            if UNCACHED.get() {
+                paths.clear();
+            }
+            if paths.len() >= 512 {
+                paths.clear();
+            }
+            let caption = outline && !self.font.is_null();
+            let glyphs = paths
+                .entry((s.to_owned(), size.to_bits(), bold, caption))
+                .or_insert_with(|| {
+                    let mut path = null_mut();
+                    GdipCreatePath(FillModeWinding, &mut path);
+                    let font = if outline && !self.font.is_null() {
+                        self.font
+                    } else {
+                        self.ui
+                    };
+                    GdipAddPathString(
+                        path,
+                        wide(s).as_ptr(),
+                        -1,
+                        font,
+                        bold as i32,
+                        size,
+                        &zeroed(),
+                        null(),
+                    );
+                    let mut bounds: RectF = zeroed();
+                    GdipGetPathWorldBounds(path, &mut bounds, null(), null());
+                    Glyphs { path, bounds }
+                });
+            let path = glyphs.path;
+            let bounds = &glyphs.bounds;
+            if col != 0 {
+                GdipTranslateWorldTransform(
+                    self.g,
+                    x - bounds.X - bounds.Width / 2.,
+                    y - bounds.Y - bounds.Height / 2.,
+                    0,
+                );
+                if outline {
+                    let mut pen = null_mut();
+                    GdipCreatePen1(0xff10121a, (size * 0.14).max(2.5), UnitPixel, &mut pen);
+                    GdipSetPenLineJoin(pen, LineJoinRound);
+                    GdipDrawPath(self.g, pen, path);
+                    GdipDeletePen(pen);
+                }
+                self.fill(path, col);
+                GdipResetWorldTransform(self.g);
+            }
+            bounds.Width
+        })
+    }
+    pub unsafe fn show(&self, hwnd: HWND, x: i32, y: i32) {
+        GdipFlush(self.g, 1);
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            &POINT { x, y },
+            &SIZE {
+                cx: self.w,
+                cy: self.h,
+            },
+            self.dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDeleteGraphics(self.g);
+            GdipDisposeImage(self.b.cast());
+            GdipDeleteFontFamily(self.font);
+            GdipDeleteFontFamily(self.ui);
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+pub const WIDTH: i32 = 476;
+pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas {
+    let c = Canvas::new(WIDTH, 50);
+    c.pill(0., 0., 476., 50., 0xda787982);
+    c.pill(1., 1., 474., 48., 0xff1b1b21);
+    let mint = 0xff78efd0;
+    for (i, h) in [6., 14., 9., 5.].iter().enumerate() {
+        let d = h + level * 8.;
+        let x = 16. + i as f32 * 4.;
+        for j in 0..d as i32 {
+            c.pill(
+                x,
+                24. - d / 2. + j as f32,
+                2.5,
+                2.5,
+                if live { mint } else { 0xffbcbcc9 },
+            );
+        }
+    }
+    c.text("Kiku", 55., 25., 15., 0xfff9f9ff, true, false);
+    c.text(state, 126., 25., 12., 0xffc3c4d1, false, false);
+    let loading = state.starts_with("Warming");
+    c.pill(
+        185.,
+        8.,
+        88.,
+        34.,
+        if loading {
+            0xffb0b2c2
+        } else if live {
+            0xffffac96
+        } else {
+            mint
+        },
+    );
+    c.text(
+        if loading {
+            "Loading"
+        } else if live {
+            "Stop"
+        } else {
+            "Listen"
+        },
+        229.,
+        25.,
+        14.,
+        0xff101619,
+        true,
+        false,
+    );
+    for (s, x, z) in [
+        (if hide { "Show" } else { "Hide" }, 306., 14.),
+        ("−", 350., 19.),
+        ("+", 382., 18.),
+        ("•••", 416., 13.),
+        ("×", 454., 20.),
+    ] {
+        c.text(s, x, 25., z, 0xfff5f5fa, true, false);
+    }
+    c
+}
+pub unsafe fn captions(words: &[Word], en: &str, width: i32, requested: f32) -> (Canvas, i32) {
+    let (base, step, size) = readings(words, width, requested);
+    if en.is_empty() {
+        let h = base.h;
+        return (base, h);
+    }
+    let image = with_english(&base, en, step, size);
+    let h = image.h;
+    (image, h)
+}
+
+#[derive(Default)]
+pub struct LiveCaption {
+    base: Option<((String, i32, f32), Canvas, f32, f32)>,
+    translated: Option<(String, Canvas)>,
+}
+impl LiveCaption {
+    pub unsafe fn warm(reader: &crate::reading::Reader) {
+        Self::default().render(reader, "日本語", "Japanese", WIDTH, 23.);
+    }
+
+    pub unsafe fn render(
+        &mut self,
+        reader: &crate::reading::Reader,
+        jp: &str,
+        en: &str,
+        width: i32,
+        size: f32,
+    ) -> (&Canvas, i32) {
+        if !self
+            .base
+            .as_ref()
+            .is_some_and(|((text, w, s), ..)| text == jp && *w == width && *s == size)
+        {
+            let (image, step, font) = readings(&reader.words(jp), width, size);
+            self.base = Some(((jp.to_owned(), width, size), image, step, font));
+            self.translated = None;
+        }
+        let (_, base, step, font) = self.base.as_ref().unwrap();
+        if en.is_empty() {
+            return (base, base.h);
+        }
+        if !self.translated.as_ref().is_some_and(|(text, _)| text == en) {
+            self.translated = Some((en.to_owned(), with_english(base, en, *step, *font)));
+        }
+        let (_, image) = self.translated.as_ref().unwrap();
+        (image, image.h)
+    }
+}
+
+unsafe fn readings(words: &[Word], width: i32, requested: f32) -> (Canvas, f32, f32) {
+    let probe = Canvas::new(1, 1);
+    let mut size = requested;
+    let (spans, rows, fonts) = loop {
+        let fonts = [size, size * 0.84, size * 0.78, size * 0.68];
+        let spans: Vec<f32> = words
+            .iter()
+            .map(|w| {
+                (0..4)
+                    .map(|j| probe.text(&w[j], 0., 0., fonts[j], 0, j == 0, true))
+                    .fold(0., f32::max)
+                    + size * 0.57
+            })
+            .collect();
+        let mut rows = vec![];
+        let mut used = 0.;
+        let mut start = 0;
+        for (i, span) in spans.iter().enumerate() {
+            if used + span > width as f32 - 8. && i > start {
+                rows.push((start, i, used));
+                start = i;
+                used = 0.;
+            }
+            used += span;
+        }
+        rows.push((start, words.len(), used));
+        if rows.len() <= 2 || size <= 16. {
+            break (spans, rows, fonts);
+        }
+        size -= 2.;
+    };
+    let step = size * 1.39;
+    let group = step * 4. + 10.;
+    let height = (rows.len() as f32 * group + 4.).ceil() as i32;
+    let c = Canvas::new(width, height);
+    let palette = [
+        0xff53f2d2, 0xffffc379, 0xffa7b9ff, 0xffff91b4, 0xff67d8ff, 0xffe1f66b,
+    ];
+    let mut y = step / 2. + 4.;
+    for (start, end, used) in rows {
+        let mut x = (width as f32 - used) / 2.;
+        for i in start..end {
+            for j in 0..4 {
+                c.text(
+                    &words[i][j],
+                    x + spans[i] / 2.,
+                    y + step * j as f32,
+                    fonts[j],
+                    palette[i % 6],
+                    j == 0,
+                    true,
+                );
+            }
+            x += spans[i];
+        }
+        y += group;
+    }
+    (c, step, fonts[2])
+}
+
+unsafe fn with_english(base: &Canvas, en: &str, step: f32, font: f32) -> Canvas {
+    let width = base.w;
+    let mut lines = Vec::new();
+    let mut rest = en.trim();
+    while !rest.is_empty() {
+        let mut cut = rest.len();
+        while base.text(&rest[..cut], 0., 0., font, 0, true, true) > width as f32 - 20. {
+            let Some(i) = rest[..cut].rfind(' ') else {
+                break;
+            };
+            cut = i;
+        }
+        lines.push(&rest[..cut]);
+        rest = rest[cut..].trim_start();
+    }
+    let c = Canvas::new(width, base.h + (lines.len() as f32 * step).ceil() as i32);
+    GdipFlush(base.g, 1);
+    GdipDrawImageRectI(c.g, base.b.cast(), 0, 0, width, base.h);
+    let mut y = base.h as f32 + step / 2.;
+    for line in lines {
+        c.text(
+            &line,
+            width as f32 / 2.,
+            y - 6.,
+            font,
+            0xffffffff,
+            true,
+            true,
+        );
+        y += step;
+    }
+    c
+}
+
+// Stack completed groups below the current line, newest first.
+// A group stays intact so Japanese and readings never separate.
+#[derive(Default)]
+pub struct Sidebar {
+    cards: std::collections::VecDeque<((String, String), Canvas)>,
+    layout: (i32, f32),
+}
+impl Sidebar {
+    // Move the already displayed bitmap into history when a new phrase starts.
+    pub fn archive(
+        &mut self,
+        current: &mut LiveCaption,
+        last: Option<&(String, String)>,
+        next: &str,
+    ) {
+        let Some(row) = last else { return };
+        let Some(((jp, width, size), ..)) = current.base.as_ref() else {
+            return;
+        };
+        if jp != &row.0 || jp == next {
+            return;
+        }
+        let layout = (*width, *size);
+        let image = if row.1.is_empty() {
+            current.base.take().unwrap().1
+        } else if current
+            .translated
+            .as_ref()
+            .is_some_and(|(en, _)| en == &row.1)
+        {
+            current.translated.take().unwrap().1
+        } else {
+            return;
+        };
+        *current = LiveCaption::default();
+        if self.layout != layout {
+            self.layout = layout;
+            self.cards.clear();
+        }
+        self.cards.retain(|(key, _)| key != row);
+        self.cards.push_front((row.clone(), image));
+        self.cards.truncate(12);
+    }
+    pub unsafe fn render(
+        &mut self,
+        reader: &crate::reading::Reader,
+        rows: &[(String, String)],
+        width: i32,
+        height: i32,
+        size: f32,
+    ) -> Canvas {
+        if self.layout != (width, size) {
+            self.cards.clear();
+            self.layout = (width, size)
+        }
+        let canvas = Canvas::new(width, height);
+        GdipGraphicsClear(canvas.g, 0);
+        let mut top = 0;
+        for row in rows.iter().rev() {
+            if height - top < 90 {
+                break;
+            }
+            if let Some(i) = self.cards.iter().position(|(key, _)| key == row) {
+                let hit = self.cards.remove(i).unwrap();
+                self.cards.push_front(hit);
+            } else {
+                let words = reader.words(&row.0);
+                let (card, _) = captions(&words, &row.1, width, size);
+                self.cards.push_front((row.clone(), card));
+                self.cards.truncate(12);
+            }
+            let card = &self.cards[0].1;
+            let card_height = card.h;
+            if top + card_height > height {
+                break;
+            }
+            // Only the outlined glyphs cover the underlying video.
+            GdipFlush(card.g, 1);
+            GdipDrawImageRectI(canvas.g, card.b.cast(), 0, top, width, card_height);
+            top += card_height + 16;
+        }
+        canvas
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_has_transparent_space_between_words() {
+    unsafe {
+        init();
+        let reader = crate::reading::Reader::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"),
+        )
+        .unwrap();
+        let mut sidebar = Sidebar::default();
+        let rows = vec![("猫".into(), String::new())];
+        let c = sidebar.render(&reader, &rows, 480, 400, 23.);
+        GdipFlush(c.g, 1);
+        let mut pixel = 0;
+        let mut ink = false;
+        for y in 0..135 {
+            assert_eq!(GdipBitmapGetPixel(c.b, 110, y, &mut pixel), 0);
+            assert_eq!(pixel >> 24, 0);
+            for x in 215..265 {
+                assert_eq!(GdipBitmapGetPixel(c.b, x, y, &mut pixel), 0);
+                ink |= pixel >> 24 > 200;
+            }
+        }
+        assert!(ink);
+        let pair = vec![
+            ("犬".to_owned(), String::new()),
+            ("猫".to_owned(), String::new()),
+        ];
+        for (height, expected) in [(200, false), (350, true)] {
+            let stacked = sidebar.render(&reader, &pair, 480, height, 23.);
+            GdipFlush(stacked.g, 1);
+            let mut older = false;
+            for y in 150..height {
+                for x in 210..270 {
+                    assert_eq!(GdipBitmapGetPixel(stacked.b, x, y, &mut pixel), 0);
+                    older |= pixel >> 24 > 200;
+                }
+            }
+            assert_eq!(older, expected);
+        }
+        let mut live = LiveCaption::default();
+        let phrases = [
+            "今日はとてもいい天気ですね",
+            "明日は学校へ行きます",
+            "あんたたち何してるの？",
+            "本当に毒殺騒ぎの黒幕は誰なんだろう",
+            "日本語の勉強が好きです",
+        ];
+        let mut drafts = Vec::new();
+        for line in phrases {
+            for end in (2..line.chars().count()).step_by(2) {
+                drafts.push(line.chars().take(end).collect::<String>());
+            }
+            drafts.push(line.to_owned());
+        }
+        let mut times = Vec::new();
+        for line in drafts.iter().cycle().take(drafts.len() * 4) {
+            let start = std::time::Instant::now();
+            let (frame, _) = live.render(&reader, line, "", WIDTH, 23.);
+            GdipFlush(frame.g, 1);
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        println!(
+            "growing drafts n={} mean={} median={} p95={} us",
+            times.len(),
+            times.iter().sum::<u128>() / times.len() as u128,
+            times[times.len() / 2],
+            times[times.len() * 95 / 100]
+        );
+        let jp = "あんたたち何してるの？";
+        let (base, h) = live.render(&reader, jp, "", 760, 23.);
+        let snapshot = |image: &Canvas| {
+            GdipFlush(image.g, 1);
+            let mut data = Vec::new();
+            for y in 0..image.h {
+                for x in 0..image.w {
+                    let mut pixel = 0;
+                    assert_eq!(GdipBitmapGetPixel(image.b, x, y, &mut pixel), 0);
+                    data.push(pixel);
+                }
+            }
+            data
+        };
+        let pixels = snapshot(base);
+        for (width, size) in [(476, 23.), (476, 29.), (380, 17.)] {
+            let words = reader.words("あんたたち何してるの？");
+            UNCACHED.set(true);
+            let expected = snapshot(&captions(&words, "What are you doing?", width, size).0);
+            UNCACHED.set(false);
+            let mut frame = LiveCaption::default();
+            let row = (jp.to_owned(), "What are you doing?".to_owned());
+            let (view, _) = frame.render(&reader, jp, &row.1, width, size);
+            assert!(expected == snapshot(view));
+            sidebar.archive(&mut frame, Some(&row), "次");
+            assert!(frame.base.is_none());
+            assert!(expected == snapshot(&sidebar.cards[0].1));
+        }
+        let (translated, th) = live.render(&reader, jp, "What are you doing?", 760, 23.);
+        let after = snapshot(translated);
+        assert!(th > h && after[pixels.len()..].iter().any(|p| *p != 0));
+        assert!(
+            pixels.iter().zip(&after).all(|(a, b)| a == b),
+            "Japanese pixels shifted"
+        );
+        let (changed, _) = live.render(&reader, "猫", "", 760, 23.);
+        assert_ne!(snapshot(changed), pixels);
+        for rebuild in [true, false] {
+            let mut elapsed = std::time::Duration::ZERO;
+            for i in 0..30 {
+                live.render(&reader, jp, "", 760, 23.);
+                let en = format!("What are you doing? {i}");
+                let start = std::time::Instant::now();
+                if rebuild {
+                    live = LiveCaption::default();
+                }
+                let (image, _) = live.render(&reader, jp, &en, 760, 23.);
+                GdipFlush(image.g, 1);
+                elapsed += start.elapsed();
+            }
+            println!("live English rebuild={rebuild} mean {:?}", elapsed / 30);
+        }
+        let sample = reader.words("本当に毒殺騒ぎの黒幕は");
+        println!("{sample:?}");
+        assert!(sample.iter().any(|w| w[0] == "毒殺" && w[3] == "poisoning"));
+        assert!(sample.iter().any(|w| w[3] == "mastermind"));
+        let mut rows = vec![];
+        for s in [
+            "あんたたち何してるの？",
+            "今日はいい天気ですね",
+            "本当に毒殺騒ぎの黒幕は",
+            "もう一度言ってください",
+            "こんにちは",
+        ] {
+            rows.push((s.to_owned(), String::new()));
+        }
+        for reset in [true, false] {
+            let start = std::time::Instant::now();
+            for i in 0..20 {
+                if reset {
+                    sidebar.cards.clear()
+                }
+                rows.last_mut().unwrap().0 = format!("今は{}時です", i);
+                let c = sidebar.render(&reader, &rows, 480, 1000, 23.);
+                GdipFlush(c.g, 1);
+            }
+            println!("reset={reset} mean {:?}", start.elapsed() / 20);
+        }
+    }
+}
