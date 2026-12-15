@@ -86,6 +86,7 @@ struct Book {
     page: usize,
     practice: bool,
     card_context: bool,
+    quiz_context: bool,
     kana: bool,
     deck: Vec<(usize, Word)>,
     pos: usize,
@@ -134,6 +135,7 @@ impl Book {
     }
     fn build_deck(&mut self, retry: bool, cards: bool) {
         self.card_context = false;
+        self.quiz_context = false;
         let f = self.field();
         let mut seen = HashSet::new();
         self.deck = if retry {
@@ -197,6 +199,28 @@ impl Book {
         }
         self.pick = Some(n)
     }
+    fn quiz_key(&self, key: usize) -> Option<(i32, i32)> {
+        if key == 0x4d {
+            return Some((470, 82));
+        }
+        if self.pos == self.deck.len() {
+            return match key {
+                0x4e if !self.deck.is_empty() => Some((110, 434)),
+                0x52 if !self.missed.is_empty() => Some((430, 434)),
+                13 | 32 => Some((if self.missed.is_empty() { 110 } else { 430 }, 434)),
+                _ => None,
+            };
+        }
+        match key {
+            0x50 => Some((110, 434)),
+            13 | 32 if self.pick.is_some() => Some((470, 434)),
+            0x31..=0x34 if self.pick.is_none() => {
+                let i = (key - 0x31) as i32;
+                Some((40 + 268 * (i % 2), 233 + 60 * (i / 2)))
+            }
+            _ => None,
+        }
+    }
     fn click(&mut self, x: i32, y: i32) {
         if !self.practice {
             if (411..461).contains(&y) {
@@ -207,6 +231,7 @@ impl Book {
                     self.page = (self.page + 1) % self.lines.len()
                 }
                 if (200..374).contains(&x) {
+                    self.quiz_context = false;
                     self.practice = true
                 }
             }
@@ -221,7 +246,7 @@ impl Book {
             if (411..461).contains(&y) {
                 if (22..235).contains(&x) {
                     self.restart(false)
-                } else if x >= 310 && x <= 552 && !self.missed.is_empty() {
+                } else if (310..552).contains(&x) && !self.missed.is_empty() {
                     self.restart(true)
                 }
             }
@@ -237,6 +262,7 @@ impl Book {
         }
         if (411..461).contains(&y) {
             if (22..213).contains(&x) {
+                self.quiz_context = true;
                 self.page = self.deck[self.pos].0;
                 self.practice = false
             }
@@ -317,7 +343,8 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         // A held key must not carry through to the next screen.
         WM_KEYDOWN
-            if matches!(w, 13 | 32 | 27 | 0x31..=0x33 | 0x4e | 0x52) && l & (1 << 30) != 0 =>
+            if matches!(w, 13 | 32 | 27 | 0x31..=0x34 | 0x50 | 0x4d | 0x4e | 0x52)
+                && l & (1 << 30) != 0 =>
         {
             0
         }
@@ -377,6 +404,56 @@ fn hovering(x: f32, y: f32, w: f32, h: f32) -> bool {
     let rect = (x, y, w, h);
     REGIONS.with_borrow_mut(|regions| regions.push(rect));
     inside(HOVER.get(), rect)
+}
+unsafe fn shortcut_button(c: &Canvas, s: &str, key: &str, x: f32, y: f32, w: f32, col: u32) {
+    c.rounded(
+        x,
+        y,
+        w,
+        50.,
+        12.,
+        if col != BUTTON {
+            col
+        } else if hovering(x, y, w, 50.) {
+            0xffdce8e2
+        } else {
+            BUTTON
+        },
+    );
+    let key_width = if key.len() > 1 { 54. } else { 23. };
+    let foreground = if col == BUTTON { INK } else { BG };
+    c.rounded(
+        x + 11.,
+        y + 13.,
+        key_width,
+        24.,
+        6.,
+        match col {
+            GREEN => 0xff267e6c,
+            BUTTON => 0xfffbfcfb,
+            _ => 0xff903831,
+        },
+    );
+    c.text(
+        key,
+        x + 11. + key_width / 2.,
+        y + 25.,
+        12.,
+        foreground,
+        true,
+        false,
+    );
+    let span = w - key_width - 30.;
+    let width = c.text(s, -1000., -100., 15., 0, true, true);
+    c.text(
+        s,
+        x + key_width + 19. + span / 2.,
+        y + 25.,
+        15. * (span / width.max(1.)).min(1.),
+        foreground,
+        true,
+        false,
+    );
 }
 fn move_hover(next: (i32, i32)) -> bool {
     let prev = HOVER.replace(next);
@@ -447,6 +524,7 @@ impl Study {
         self.archive.stop();
         self.home_view = true;
         self.book.card_context = false;
+        self.book.quiz_context = false;
         self.home_focus = None;
         HOME_KEYS.with_borrow_mut(Vec::clear);
         self.record = false;
@@ -954,52 +1032,8 @@ impl Study {
             let w = c.text(s, -1000., -100., z, 0, true, true);
             c.text(s, x, y, z * (484. / w.max(1.)).min(1.), col, true, true);
         };
-        let button = |s: &str, key: &str, x: f32, w: f32, col| {
-            c.rounded(
-                x,
-                411.,
-                w,
-                50.,
-                12.,
-                if col == GREEN {
-                    GREEN
-                } else if hovering(x, 411., w, 50.) {
-                    0xffdce8e2
-                } else {
-                    BUTTON
-                },
-            );
-            let key_width = if key.len() > 1 { 54. } else { 23. };
-            let foreground = if col == BUTTON { INK } else { BG };
-            c.rounded(
-                x + 11.,
-                424.,
-                key_width,
-                24.,
-                6.,
-                if col == GREEN { 0xff267e6c } else { 0xfffbfcfb },
-            );
-            c.text(
-                key,
-                x + 11. + key_width / 2.,
-                436.,
-                12.,
-                foreground,
-                true,
-                false,
-            );
-            let span = w - key_width - 30.;
-            let width = c.text(s, -1000., -100., 15., 0, true, true);
-            c.text(
-                s,
-                x + key_width + 19. + span / 2.,
-                436.,
-                15. * (span / width.max(1.)).min(1.),
-                foreground,
-                true,
-                false,
-            );
-        };
+        let button =
+            |s: &str, key: &str, x: f32, w: f32, col| shortcut_button(c, s, key, x, 411., w, col);
         if b.schedule.is_some() {
             let label = if b.due == 0 {
                 "All caught up".to_owned()
@@ -1109,6 +1143,7 @@ impl Study {
     }
     fn return_to_card(&mut self) {
         self.book.card_context = false;
+        self.book.quiz_context = false;
         self.cards_view = true;
         self.book.practice = false;
     }
@@ -1270,6 +1305,7 @@ impl Study {
             self.load(r, history, false)
         }
         self.book.card_context = false;
+        self.book.quiz_context = false;
         self.book.practice = practice;
         let x = area.left + (area.right - area.left - W).max(0) / 2;
         let y = area.top + (area.bottom - area.top - H).max(0) / 2;
@@ -1314,15 +1350,10 @@ impl Study {
                 0x48 => return Action::Home,
                 _ if self.cards_view => HIT.set(self.card_key(key)),
                 0x32 if self.book.card_context => HIT.set(Some((285, 434))),
-                0x20 | 0x0d if self.book.practice && self.book.pick.is_some() => {
-                    HIT.set(Some((470, 434)))
-                }
-                0x25 if !self.book.practice && !self.cards_view => HIT.set(Some((80, 434))),
-                0x27 if !self.book.practice && !self.cards_view => HIT.set(Some((470, 434))),
-                n @ 0x31..=0x34 if self.book.practice => {
-                    let i = (n - 0x31) as i32;
-                    HIT.set(Some((40 + 268 * (i % 2), 233 + 60 * (i / 2))));
-                }
+                0x50 if self.book.quiz_context => HIT.set(Some((285, 434))),
+                _ if self.book.practice => HIT.set(self.book.quiz_key(key)),
+                0x25 => HIT.set(Some((80, 434))),
+                0x27 => HIT.set(Some((470, 434))),
                 _ => {}
             }
         }
@@ -1433,6 +1464,7 @@ impl Study {
                     self.book.restart(false)
                 }
                 self.cards_view = false;
+                self.book.quiz_context = false;
                 self.book.practice = true
             }
         } else if self.book.card_context && (411..461).contains(&y) && (200..374).contains(&x) {
@@ -1523,7 +1555,12 @@ impl Study {
             && (411..461).contains(&y)
             && (22..235).contains(&x)
         {
-            self.load(r, history, true)
+            let kana = self.book.kana;
+            self.load(r, history, true);
+            if kana {
+                self.book.kana = true;
+                self.book.restart(false);
+            }
         } else {
             self.book.click(x, y)
         }
@@ -1717,6 +1754,8 @@ impl Study {
             btn(
                 if b.card_context {
                     "Back to card   ·   2"
+                } else if b.quiz_context {
+                    "Back to quiz   ·   P"
                 } else {
                     "Quiz"
                 },
@@ -1741,9 +1780,9 @@ impl Study {
         } else {
             btn(
                 if b.kana {
-                    "Hiragana  ⇄"
+                    "Hiragana  ⇄  M"
                 } else {
-                    "Meaning  ⇄"
+                    "Meaning  ⇄  M"
                 },
                 392.,
                 65.,
@@ -1781,54 +1820,66 @@ impl Study {
                     let color = if b.pick.is_some() && s == answer {
                         GREEN
                     } else if b.pick == Some(i) {
-                        CORAL
+                        0xffb33d31
                     } else {
                         BUTTON
                     };
-                    btn(
+                    shortcut_button(
+                        &c,
                         s,
+                        &(i + 1).to_string(),
                         24. + 268. * (i % 2) as f32,
                         213. + 60. * (i / 2) as f32,
                         258.,
-                        50.,
                         color,
-                    )
+                    );
                 }
                 if let Some(n) = b.pick {
                     let ok = &b.choices[n] == answer;
+                    let correct = b.choices.iter().position(|value| value == answer).unwrap() + 1;
+                    let feedback = if ok {
+                        format!("Correct  ·  Answer {correct}")
+                    } else {
+                        format!("You chose {}  ·  Correct answer is {correct}", n + 1)
+                    };
                     label(
-                        if ok {
-                            "Correct!"
-                        } else {
-                            "Review the answer in green"
-                        },
+                        &feedback,
                         287.,
-                        349.,
-                        17.,
-                        if ok { GREEN } else { CORAL },
+                        348.,
+                        16.,
+                        if ok { GREEN } else { 0xffb33d31 },
                         518.,
                     );
+                    let detail = [&word[1], &word[2], &word[3]]
+                        .into_iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("    ·    ");
+                    label(&detail, 287., 378., 18., INK, 516.);
+                } else {
                     label(
-                        &format!("{}    ·    {}    ·    {}", word[1], word[2], word[3]),
+                        "Choose an answer with 1–4 or click a choice",
                         287.,
-                        380.,
-                        18.,
-                        INK,
-                        526.,
+                        359.,
+                        14.,
+                        DIM,
+                        510.,
                     );
                 }
-                btn("Read this phrase", 22., 411., 191., 50., BUTTON);
+                shortcut_button(&c, "Read phrase", "P", 22., 411., 191., BUTTON);
                 if b.pick.is_some() {
-                    btn(
+                    shortcut_button(
+                        &c,
                         if b.pos + 1 == total {
                             "See results"
                         } else {
                             "Next word"
                         },
+                        "Enter",
                         367.,
                         411.,
                         185.,
-                        50.,
                         GREEN,
                     )
                 }
@@ -1842,7 +1893,7 @@ impl Study {
                     DIM,
                     530.,
                 );
-                btn("Use samples", 22., 411., 213., 50., BUTTON)
+                shortcut_button(&c, "Use samples", "Enter", 22., 411., 213., BUTTON)
             } else {
                 label(
                     &format!("{} of {} correct", total - b.missed.len(), total),
@@ -1864,9 +1915,9 @@ impl Study {
                     INK,
                     520.,
                 );
-                btn("New round", 22., 411., 213., 50., BUTTON);
+                shortcut_button(&c, "New round", "N", 22., 411., 213., BUTTON);
                 if !b.missed.is_empty() {
-                    btn("Retry missed words", 310., 411., 242., 50., GREEN)
+                    shortcut_button(&c, "Retry missed words", "R", 310., 411., 242., GREEN)
                 }
             }
         }
@@ -1998,6 +2049,49 @@ mod tests {
             assert_eq!(HomeControl::step(current, false, bookmarks), Launch);
             assert_eq!(HomeControl::step(None, true, bookmarks), Close);
         }
+    }
+    #[test]
+    fn quiz_shortcuts_keep_context_and_score() {
+        let mut b = Book {
+            lines: samples(),
+            practice: true,
+            ..Default::default()
+        };
+        b.restart(false);
+        b.deck.truncate(1);
+        let entry = b.deck[0].clone();
+        let choices = b.choices.clone();
+        let tap = |b: &mut Book, k| {
+            let (x, y) = b.quiz_key(k).unwrap();
+            b.click(x, y)
+        };
+        assert!(b.quiz_key(13).is_none());
+        for answered in [false, true] {
+            if answered {
+                let wrong = choices.iter().position(|s| *s != entry.1[3]).unwrap();
+                tap(&mut b, 0x31 + wrong);
+                assert!(b.quiz_key(0x31).is_none());
+            }
+            let pick = b.pick;
+            tap(&mut b, 0x50);
+            assert!(b.quiz_context && !b.practice);
+            b.click(460, 430);
+            b.click(290, 430);
+            assert!(b.practice && !b.quiz_context);
+            assert_eq!(b.deck[0], entry);
+            assert_eq!(b.choices, choices);
+            assert_eq!(b.pick, pick);
+            assert_eq!(b.missed.len(), usize::from(answered));
+        }
+        tap(&mut b, 13);
+        tap(&mut b, 0x52);
+        assert_eq!(b.deck, vec![entry.clone()]);
+        let right = b.choices.iter().position(|s| *s == entry.1[3]).unwrap();
+        tap(&mut b, 0x31 + right);
+        tap(&mut b, 32);
+        assert!(b.quiz_key(0x52).is_none());
+        tap(&mut b, 0x4e);
+        assert_eq!(b.deck.len(), 15);
     }
     #[test]
     fn practice_round() {
@@ -2278,6 +2372,23 @@ mod tests {
                         .unwrap()
                 }
             }
+            study.cards_view = false;
+            study.book.practice = true;
+            let wrong = study
+                .book
+                .choices
+                .iter()
+                .position(|s| *s != study.book.deck[0].1[3])
+                .unwrap();
+            study.book.answer(wrong);
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("quiz-wrong.raw"))
+                    .unwrap();
+            }
+            study.book.practice = false;
+            study.cards_view = true;
             study.home_view = true;
             study.ready_bookmarks = Some(12);
             if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
