@@ -246,15 +246,95 @@ impl Book {
     }
 }
 thread_local! {static KEY:Cell<usize>=const{Cell::new(0)};static HOVER:Cell<(i32,i32)>=const{Cell::new((-1,-1))};static HOME:Cell<bool>=const{Cell::new(false)};static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeControl {
+    Launch,
+    Cards,
+    Revision,
+    Bookmarks,
+    Transcripts,
+    Audio,
+    Tour,
+    Minimize,
+    Close,
+}
+impl HomeControl {
+    fn step(current: Option<Self>, backwards: bool, bookmarks: bool) -> Self {
+        use HomeControl::*;
+        let order = [
+            Launch,
+            Cards,
+            Revision,
+            Bookmarks,
+            Transcripts,
+            Audio,
+            Tour,
+            Minimize,
+            Close,
+        ];
+        let mut i = order
+            .iter()
+            .position(|button| Some(*button) == current)
+            .unwrap_or(if backwards { 0 } else { order.len() - 1 });
+        loop {
+            i = (i + if backwards { order.len() - 1 } else { 1 }) % order.len();
+            if bookmarks || order[i] != Bookmarks {
+                return order[i];
+            }
+        }
+    }
+    fn bounds(self, bookmarks: bool) -> Region {
+        match self {
+            Self::Launch => (24., 76., 526., 144.),
+            Self::Cards => (24., 234., 256., 116.),
+            Self::Revision => (294., 234., 256., 116.),
+            Self::Bookmarks => (24., 359., 256., 34.),
+            Self::Transcripts if bookmarks => (294., 359., 256., 34.),
+            Self::Transcripts => (24., 359., 526., 34.),
+            Self::Audio => (457., 408., 72., 30.),
+            Self::Tour => (352., 18., 105., 34.),
+            Self::Minimize => (476., 18., 34., 34.),
+            Self::Close => (524., 18., 34., 34.),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum HomeKey {
+    Move(bool),
+    Activate,
+}
+thread_local! {
+    static DASHBOARD:Cell<bool>=const{Cell::new(false)};
+    static HOME_KEYS:std::cell::RefCell<Vec<HomeKey>>=const{std::cell::RefCell::new(Vec::new())};
+}
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_CLOSE => {
             HIT.set(Some((541, 30)));
             0
         }
+        // A held key must not carry through to the next screen.
+        WM_KEYDOWN if matches!(w, 13 | 32 | 27) && l & (1 << 30) != 0 => 0,
         WM_KEYDOWN if w == 27 => {
             HIT.set(Some((541, 30)));
             0
+        }
+        WM_KEYDOWN if DASHBOARD.get() => {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+            let action = match w {
+                9 => HomeKey::Move(GetKeyState(VK_SHIFT as i32) < 0),
+                37 | 38 => HomeKey::Move(true),
+                39 | 40 => HomeKey::Move(false),
+                13 | 32 => HomeKey::Activate,
+                _ => return 0,
+            };
+            HOME_KEYS.with_borrow_mut(|keys| keys.push(action));
+            0
+        }
+        WM_KILLFOCUS => {
+            HOME_KEYS.with_borrow_mut(Vec::clear);
+            KEY.set(0);
+            DefWindowProcW(h, m, w, l)
         }
         WM_KEYDOWN => {
             KEY.set(w);
@@ -334,6 +414,7 @@ pub struct Study {
     pub record: bool,
     tour: Option<usize>,
     home_view: bool,
+    home_focus: Option<HomeControl>,
     cards_view: bool,
     revealed: bool,
     library: bool,
@@ -359,6 +440,8 @@ impl Study {
             .and_then(|(rows, plan)| bookmark_count(reader, &rows, &plan));
         self.archive.stop();
         self.home_view = true;
+        self.home_focus = None;
+        HOME_KEYS.with_borrow_mut(Vec::clear);
         self.record = false;
         let x = area.left + (area.right - area.left - W).max(0) / 2;
         let y = area.top + (area.bottom - area.top - H).max(0) / 2;
@@ -607,6 +690,25 @@ impl Study {
     unsafe fn dashboard(&self) -> Canvas {
         let c = Canvas::paper(W, H);
         c.background(BG);
+        if let Some(target) = self.home_focus {
+            let (x, y, w, h) = target.bounds(self.ready_bookmarks.is_some());
+            let r = match target {
+                HomeControl::Launch => 17.,
+                HomeControl::Cards | HomeControl::Revision | HomeControl::Audio => 15.,
+                _ => 10.,
+            };
+            c.rounded(x - 4., y - 4., w + 8., h + 8., r + 4., GREEN);
+            c.rounded(x - 1.5, y - 1.5, w + 3., h + 3., r + 1.5, BG);
+            c.text(
+                "Tab to move   ·   Enter to select",
+                237.,
+                35.,
+                12.,
+                DIM,
+                true,
+                false,
+            );
+        }
         c.brand(24., 18., 34., 0.);
         c.left("Kiku", 69., 35., 25., INK, true);
         c.rounded(
@@ -1040,6 +1142,7 @@ impl Study {
             record: false,
             tour: None,
             home_view: false,
+            home_focus: None,
             cards_view: false,
             revealed: false,
             library: false,
@@ -1113,6 +1216,31 @@ impl Study {
     }
     pub unsafe fn poll(&mut self, r: &Reader, history: &[Row]) -> Action {
         let key = KEY.replace(0);
+        let keys = HOME_KEYS.with_borrow_mut(std::mem::take);
+        let previous = self.home_focus;
+        if HIT.get().is_some() || !self.home_view || self.tour.is_some() {
+            self.home_focus = None;
+        } else if !keys.is_empty() && IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 {
+            let bookmarks = self.ready_bookmarks.is_some();
+            for action in keys {
+                match action {
+                    HomeKey::Move(reverse) => {
+                        self.home_focus =
+                            Some(HomeControl::step(self.home_focus, reverse, bookmarks))
+                    }
+                    HomeKey::Activate => {
+                        if let Some(button) = self.home_focus {
+                            let (x, y, w, h) = button.bounds(bookmarks);
+                            HIT.set(Some(((x + w / 2.) as i32, (y + h / 2.) as i32)));
+                            if !matches!(button, HomeControl::Audio | HomeControl::Minimize) {
+                                self.home_focus = None;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if self.tour.is_some() {
             match key {
                 0x25 => HIT.set(Some((65, 426))),
@@ -1148,7 +1276,7 @@ impl Study {
                 } else {
                     (-1, -1)
                 };
-                if move_hover(next) {
+                if move_hover(next) || previous != self.home_focus {
                     self.draw().show(self.hwnd, rect.left, rect.top);
                 }
             }
@@ -1346,6 +1474,7 @@ impl Study {
     unsafe fn draw(&self) -> Canvas {
         REGIONS.with_borrow_mut(|regions| regions.clear());
         HOME.set(self.home_view);
+        DASHBOARD.set(self.home_view && self.tour.is_none());
         if self.home_view {
             if let Some(page) = self.tour {
                 return self.guide(page);
@@ -1767,6 +1896,37 @@ mod tests {
         std::fs::remove_dir(&profile).unwrap();
     }
     #[test]
+    fn home_focus_cycle() {
+        use HomeControl::*;
+        for bookmarks in [false, true] {
+            let mut current = None;
+            for expected in [
+                Launch,
+                Cards,
+                Revision,
+                Bookmarks,
+                Transcripts,
+                Audio,
+                Tour,
+                Minimize,
+                Close,
+            ] {
+                if expected == Bookmarks && !bookmarks {
+                    continue;
+                }
+                let next = HomeControl::step(current, false, bookmarks);
+                assert_eq!(next, expected);
+                assert_eq!(
+                    HomeControl::step(Some(next), true, bookmarks),
+                    current.unwrap_or(Close)
+                );
+                current = Some(next);
+            }
+            assert_eq!(HomeControl::step(current, false, bookmarks), Launch);
+            assert_eq!(HomeControl::step(None, true, bookmarks), Close);
+        }
+    }
+    #[test]
     fn practice_round() {
         let mut b = Book {
             lines: samples(),
@@ -1892,6 +2052,23 @@ mod tests {
             };
             study.home(bounds, &r);
             assert!(!study.record);
+            SendMessageW(study.hwnd, WM_KEYDOWN, 27, 1 << 30);
+            assert!(matches!(study.poll(&r, &[]), Action::None));
+            SendMessageW(study.hwnd, WM_LBUTTONDOWN, 1, (30 << 16) + 542);
+            assert!(matches!(study.poll(&r, &[]), Action::Quit));
+            for (name, button) in [
+                ("focus-launch", HomeControl::Launch),
+                ("focus-tour", HomeControl::Tour),
+                ("focus-audio", HomeControl::Audio),
+            ] {
+                study.home_focus = Some(button);
+                if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                    study
+                        .draw()
+                        .export(std::path::Path::new(&path).join(format!("{name}.raw")))
+                        .unwrap();
+                }
+            }
             HIT.set(Some((406, 35)));
             study.poll(&r, &[]);
             for i in 0..3 {
