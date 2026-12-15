@@ -149,14 +149,47 @@ fn parse(bytes: &[u8]) -> Result<(String, Vec<Row>)> {
     }
     Ok((title, rows))
 }
+// Lock a stable sibling rather than a file that is replaced during publication.
+// Windows releases the lock even if an instance exits unexpectedly.
+const STUDY_LOCK: &str = ".kiku-study.lock";
+fn study_lock(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(STUDY_LOCK))?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock)
+                if start.elapsed() < std::time::Duration::from_millis(250) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(3))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                anyhow::bail!("Another Kiku window is saving. Try again.")
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
 fn atomic_write(path: &Path, text: &str) -> Result<()> {
-    let temp = path.with_extension("tmp");
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_file_name(format!(
+        ".kiku-{}-{}-{}.tmp",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let result = (|| -> Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .create(true)
-            .open(&temp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);
@@ -422,6 +455,7 @@ impl Bookmarks {
     }
     fn toggle_at(&mut self, root: &Path, row: &Row, reader: &Reader) -> Result<bool> {
         ensure!(!row.0.trim().is_empty(), "No caption to save");
+        let _lock = study_lock(root)?;
         let mut current = Self::load(root)?;
         let add = !current.contains(&row.0);
         if add {
@@ -447,6 +481,7 @@ impl Bookmarks {
         word: &crate::reading::Word,
         remembered: bool,
     ) -> Result<crate::schedule::Schedule> {
+        let _lock = study_lock(root)?;
         let mut current = Self::load(root)?;
         ensure!(
             !current.rows.is_empty(),
@@ -467,6 +502,7 @@ impl Bookmarks {
     }
     pub fn remove(jp: &str, reader: &Reader) -> Result<Vec<Row>> {
         let root = folder()?;
+        let _lock = study_lock(&root)?;
         let mut current = Self::load(&root)?;
         if current.contains(jp) {
             current.rows.retain(|r| r.0 != jp);
@@ -483,6 +519,7 @@ impl Bookmarks {
             return Ok(());
         }
         let root = folder()?;
+        let _lock = study_lock(&root)?;
         let mut current = Self::load(&root)?;
         if let Some(row) = current
             .rows
@@ -727,7 +764,54 @@ struct Session {
     rows: Vec<Row>,
 }
 impl Session {
+    fn update_position(&self, row: usize, part: usize) -> Result<Positions> {
+        let name = self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Invalid session name")?;
+        let root = self.path.parent().context("Missing transcript folder")?;
+        let _lock = study_lock(root)?;
+        let path = root.join(POSITIONS);
+        // Re-read after acquiring the lock. Other windows may have saved
+        // unrelated reading positions since this library was opened.
+        let mut positions: Positions = match fs::read(&path) {
+            Ok(data) => serde_json::from_slice(&data).context(
+                "The reading history could not be read. The existing file was preserved.",
+            )?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Positions::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let reset = (row, part) == (0, 0);
+        match fs::read(&self.path) {
+            Ok(data) => ensure!(
+                fingerprint(&data) == self.fingerprint,
+                "This transcript has changed. Refresh the library."
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && reset => (),
+            Err(e) => return Err(e.into()),
+        }
+        let changed = if reset {
+            if positions
+                .get(name)
+                .is_some_and(|&(hash, _, _)| hash == self.fingerprint)
+            {
+                positions.remove(name);
+                true
+            } else {
+                false
+            }
+        } else {
+            let next = (self.fingerprint, row, part);
+            positions.insert(name.to_owned(), next) != Some(next)
+        };
+        if changed {
+            atomic_write(&path, &serde_json::to_string(&positions)?)?;
+        }
+        Ok(positions)
+    }
     fn remove_if_unchanged(&self) -> Result<()> {
+        let _lock = study_lock(self.path.parent().context("Missing transcript folder")?)?;
         ensure!(
             fingerprint(&fs::read(&self.path)?) == self.fingerprint,
             "The file changed. Refresh and check the session before deleting it."
@@ -954,24 +1038,7 @@ impl Library {
         if row >= session.rows.len() {
             return Ok(());
         }
-        let file = session
-            .path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .context("Invalid session name")?
-            .to_owned();
-        let root = session.path.parent().context("Missing transcript folder")?;
-        let path = root.join(POSITIONS);
-        let mut positions = self.positions.clone();
-        if (row, part) == (0, 0) {
-            positions.remove(&file);
-        } else {
-            positions.insert(file, (session.fingerprint, row, part));
-        }
-        if positions != self.positions {
-            atomic_write(&path, &serde_json::to_string(&positions)?)?;
-            self.positions = positions;
-        }
+        self.positions = session.update_position(row, part)?;
         Ok(())
     }
     fn refresh(&mut self, force: bool) {
@@ -1673,6 +1740,7 @@ mod tests {
         assert!(marks.toggle_at(&root, &a, &reader).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "Unrelated file");
         fs::remove_file(path).unwrap();
+        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
         fs::remove_dir(root).unwrap();
     }
     #[test]
@@ -1775,6 +1843,9 @@ mod tests {
     }
     #[test]
     fn library_reuses_only_matching_content() {
+        unsafe {
+            paint::init();
+        }
         let root = std::env::temp_dir().join(format!(
             "kiku-reload-{}",
             SystemTime::now()
@@ -1829,6 +1900,7 @@ mod tests {
         assert!(lib.is_bookmarks());
         fs::remove_file(path).unwrap();
         fs::remove_file(extra).unwrap();
+        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
         fs::remove_dir(&root).unwrap();
         lib.refresh_from(&root, false).unwrap();
         assert!(lib.sessions.is_empty() && lib.visible.is_empty());
@@ -1836,6 +1908,9 @@ mod tests {
 
     #[test]
     fn reading_position_survives_reopen_and_yields_to_search() {
+        unsafe {
+            paint::init();
+        }
         let root = std::env::temp_dir().join(format!(
             "kiku-position-{}",
             SystemTime::now()
@@ -1859,7 +1934,6 @@ mod tests {
         assert_eq!(lib.revision_start(), (1, 1));
         if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
             unsafe {
-                paint::init();
                 lib.draw()
                     .export(Path::new(&path).join("resume.raw"))
                     .unwrap();
@@ -1880,6 +1954,8 @@ mod tests {
         lib.refresh_from(&root, false).unwrap();
         assert_eq!(lib.revision_start(), (0, 0));
         fs::write(&pos, "invalid").unwrap();
+        assert!(lib.save_progress(1, 1).is_err());
+        assert_eq!(fs::read_to_string(&pos).unwrap(), "invalid");
         lib.refresh_from(&root, false).unwrap();
         assert_eq!(lib.revision_start(), (0, 0));
         assert_eq!(
@@ -1888,6 +1964,111 @@ mod tests {
         );
         fs::remove_file(file).unwrap();
         fs::remove_file(pos).unwrap();
+        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_bookmark_edits_preserve_ratings_and_rows() {
+        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "kiku-marks-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut first = Bookmarks::default();
+        first
+            .toggle_at(&root, &("駅".into(), "station".into()), &reader)
+            .unwrap();
+        let word = reader.words("駅").remove(0);
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for jp in ["電車", "海", "空"] {
+                let (root, reader, barrier) = (&root, &reader, &barrier);
+                scope.spawn(move || {
+                    let mut marks = Bookmarks::load(root).unwrap();
+                    barrier.wait();
+                    assert!(marks
+                        .toggle_at(root, &(jp.into(), String::new()), reader)
+                        .unwrap());
+                });
+            }
+            barrier.wait();
+            Bookmarks::rate_at(&root, &reader, &word, true).unwrap();
+        });
+        let current = Bookmarks::load(&root).unwrap();
+        assert_eq!(current.rows.len(), 4);
+        assert_eq!(
+            current.schedule.status(&word, crate::schedule::now()),
+            "EXTRA PRACTICE"
+        );
+        fs::remove_file(root.join(BOOKMARKS)).unwrap();
+        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_readers_preserve_each_others_positions() {
+        unsafe {
+            paint::init();
+        }
+        let root = std::env::temp_dir().join(format!(
+            "kiku-merge-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let data="Kiku transcript\nSession\tTest\nJapanese\t海\nEnglish\tsea\nJapanese\t電車\nEnglish\ttrain\n";
+        for i in 0..6 {
+            fs::write(root.join(format!("{i}.txt")), data).unwrap();
+        }
+        let foreign = root.join("reading-v1.tmp");
+        fs::write(&foreign, "preserve").unwrap();
+        let sessions = scan(&root).unwrap();
+        let mut first = unsafe { Library::new().unwrap() };
+        let mut second = unsafe { Library::new().unwrap() };
+        first.refresh_from(&root, false).unwrap();
+        second.refresh_from(&root, false).unwrap();
+        second.selected = 1;
+        first.save_progress(1, 0).unwrap();
+        second.save_progress(1, 0).unwrap();
+        first.refresh_from(&root, false).unwrap();
+        assert_eq!(first.positions.len(), 2);
+        first.save_progress(0, 0).unwrap();
+        second.save_progress(0, 0).unwrap();
+        assert!(second.positions.is_empty());
+        let barrier = std::sync::Barrier::new(sessions.len());
+        std::thread::scope(|scope| {
+            for session in &sessions {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    session.update_position(1, 0).unwrap();
+                });
+            }
+        });
+        let path = root.join(POSITIONS);
+        let all = || serde_json::from_slice::<Positions>(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(all().len(), 6);
+        sessions[0].remove_if_unchanged().unwrap();
+        sessions[0].update_position(0, 0).unwrap();
+        assert!(sessions[0].update_position(1, 0).is_err());
+        assert_eq!(all().len(), 5);
+        fs::write(&sessions[1].path, data.replace("sea", "sky")).unwrap();
+        assert!(sessions[1].update_position(0, 0).is_err());
+        sessions[2].update_position(0, 0).unwrap();
+        assert_eq!(all().len(), 4);
+        assert_eq!(fs::read_to_string(&foreign).unwrap(), "preserve");
+        for s in &sessions[1..] {
+            fs::remove_file(&s.path).unwrap();
+        }
+        for file in [path, foreign, root.join(STUDY_LOCK)] {
+            fs::remove_file(file).unwrap();
+        }
         fs::remove_dir(root).unwrap();
     }
 
