@@ -434,6 +434,10 @@ impl Bookmarks {
         *self = current;
         Ok(add)
     }
+    pub fn study_set() -> Result<(Vec<Row>, crate::schedule::Schedule)> {
+        let b = Self::load(&folder()?)?;
+        Ok((b.rows, b.schedule))
+    }
     pub fn schedule() -> Result<crate::schedule::Schedule> {
         Ok(Self::load(&folder()?)?.schedule)
     }

@@ -92,6 +92,31 @@ struct Book {
     choices: Vec<String>,
     pick: Option<usize>,
 }
+fn eligible(word: &Word, field: usize) -> bool {
+    !word[field].trim().is_empty()
+        && word[0] != word[field]
+        && word[0]
+            .chars()
+            .any(|c| matches!(c,'ぁ'..='ヿ'|'一'..='鿿'|'々'))
+}
+fn bookmark_count(
+    reader: &Reader,
+    rows: &[Row],
+    plan: &crate::schedule::Schedule,
+) -> Option<usize> {
+    let now = crate::schedule::now();
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for word in rows.iter().flat_map(|r| reader.words(&r.0)) {
+        if eligible(&word, 3)
+            && seen.insert((word[0].clone(), word[1].clone()))
+            && plan.due(&word, now)
+        {
+            count += 1;
+        }
+    }
+    (!seen.is_empty()).then_some(count)
+}
 impl Book {
     fn field(&self) -> usize {
         if self.kana {
@@ -116,14 +141,7 @@ impl Book {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, (ws, _))| ws.iter().map(move |w| (i, w)))
-                .filter(|(_, w)| {
-                    !w[f].trim().is_empty()
-                        && w[0] != w[f]
-                        && w[0]
-                            .chars()
-                            .any(|c| matches!(c,'ぁ'..='ヿ'|'一'..='鿿'|'々'))
-                        && seen.insert((&w[0], &w[1]))
-                })
+                .filter(|(_, w)| eligible(w, f) && seen.insert((&w[0], &w[1])))
                 .map(|(i, w)| (i, w.clone()))
                 .collect()
         };
@@ -313,6 +331,7 @@ pub struct Study {
     library: bool,
     transcript: bool,
     bookmarks: bool,
+    ready_bookmarks: Option<usize>,
     links: Vec<usize>,
     book: Book,
     sample: bool,
@@ -326,7 +345,10 @@ pub enum Action {
     Quit,
 }
 impl Study {
-    pub unsafe fn home(&mut self, area: RECT) {
+    pub unsafe fn home(&mut self, area: RECT, reader: &Reader) {
+        self.ready_bookmarks = crate::transcripts::Bookmarks::study_set()
+            .ok()
+            .and_then(|(rows, plan)| bookmark_count(reader, &rows, &plan));
         self.archive.stop();
         self.home_view = true;
         self.record = false;
@@ -368,6 +390,29 @@ impl Study {
         self.draw().show(self.hwnd, x, y);
         SetForegroundWindow(self.hwnd);
     }
+    fn bookmarked_cards(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        let (mut rows, plan) = crate::transcripts::Bookmarks::study_set()?;
+        if rows.is_empty() {
+            self.ready_bookmarks = None;
+            return Ok(());
+        }
+        rows.reverse();
+        self.load(reader, &rows, false);
+        if self.sample || self.book.deck.is_empty() {
+            self.ready_bookmarks = None;
+            return Ok(());
+        }
+        self.archive.stop();
+        self.record = false;
+        self.home_view = false;
+        self.cards_view = true;
+        self.book.practice = false;
+        self.transcript = true;
+        self.bookmarks = true;
+        self.book.schedule = Some(plan);
+        self.book.restart_cards(false);
+        Ok(())
+    }
     fn tour_marker() -> Option<std::path::PathBuf> {
         std::env::var_os("LOCALAPPDATA").map(|p| {
             std::path::PathBuf::from(p)
@@ -375,11 +420,11 @@ impl Study {
                 .join("tour-v1.done")
         })
     }
-    pub unsafe fn welcome(&mut self, area: RECT) {
+    pub unsafe fn welcome(&mut self, area: RECT, reader: &Reader) {
         if !Self::tour_marker().is_some_and(|p| p.exists()) {
             self.tour = Some(0);
         }
-        self.home(area);
+        self.home(area, reader);
     }
     fn finish_tour(&mut self) {
         self.tour = None;
@@ -647,22 +692,60 @@ impl Study {
             c.left(title, x + 17., 299., 21., INK, true);
             c.left(desc, x + 17., 328., 13., DIM, false);
         }
-        c.rounded(
-            24.,
-            359.,
-            526.,
-            34.,
-            9.,
-            if hovering(24., 359., 526., 34.) {
-                0xffe4eeea
+        if let Some(due) = self.ready_bookmarks {
+            c.rounded(
+                24.,
+                359.,
+                256.,
+                34.,
+                9.,
+                if hovering(24., 359., 256., 34.) {
+                    0xffffdf9f
+                } else {
+                    0xffffedcd
+                },
+            );
+            c.star(44., 376., 0xffae620a, true);
+            c.left("Bookmarks", 62., 376., 15., INK, true);
+            let hint = if due == 0 {
+                "Extra practice".to_string()
             } else {
-                0xffedf1ed
-            },
-        );
-        c.icon(paint::Icon::File, 44., 376., 17., GREEN);
-        c.left("Transcripts", 62., 376., 15., INK, true);
-        c.left("Bookmarks and sessions", 163., 376., 13., DIM, false);
-        c.text("Open library  →", 479., 376., 13., GREEN, true, false);
+                format!("{due} ready")
+            };
+            c.text(&hint, 217., 376., 13., 0xff855011, true, false);
+            c.rounded(
+                294.,
+                359.,
+                256.,
+                34.,
+                9.,
+                if hovering(294., 359., 256., 34.) {
+                    0xffd4e9df
+                } else {
+                    0xffe5efe9
+                },
+            );
+            c.icon(paint::Icon::File, 315., 376., 17., GREEN);
+            c.left("Transcripts", 333., 376., 15., INK, true);
+            c.text("Open  →", 501., 376., 13., GREEN, true, false);
+        } else {
+            c.rounded(
+                24.,
+                359.,
+                526.,
+                34.,
+                9.,
+                if hovering(24., 359., 526., 34.) {
+                    0xffe4eeea
+                } else {
+                    0xffedf1ed
+                },
+            );
+            c.icon(paint::Icon::File, 44., 376., 17., GREEN);
+            c.left("Transcripts", 62., 376., 15., INK, true);
+            c.left("Bookmarks and sessions", 163., 376., 13., DIM, false);
+            c.text("Open library  →", 479., 376., 13., GREEN, true, false);
+        }
         c.left("Keep audio clips", 25., 418., 15., INK, true);
         c.left(
             "Optional · saved only on this PC",
@@ -944,6 +1027,7 @@ impl Study {
             library: false,
             transcript: false,
             bookmarks: false,
+            ready_bookmarks: None,
             links: vec![],
             book: Book::default(),
             sample: false,
@@ -1085,13 +1169,19 @@ impl Study {
                     return Action::Launch;
                 }
                 if (359..393).contains(&y) {
-                    self.hide_window();
-                    return Action::Transcripts;
+                    if self.ready_bookmarks.is_some() && x < 280 {
+                        if let Err(e) = self.bookmarked_cards(r) {
+                            crate::ui::error(&format!("Could not open bookmark cards. {e}"))
+                        }
+                    } else if self.ready_bookmarks.is_none() || x >= 294 {
+                        self.hide_window();
+                        return Action::Transcripts;
+                    }
                 }
-                if (403..461).contains(&y) {
+                if (457..529).contains(&x) && (408..438).contains(&y) {
                     self.record = !self.record
                 }
-                if (234..350).contains(&y) {
+                if (234..350).contains(&y) && !(280..294).contains(&x) {
                     self.home_view = false;
                     self.cards_view = x < 287;
                     self.revealed = false;
@@ -1517,6 +1607,22 @@ impl Drop for Study {
 mod tests {
     use super::*;
     #[test]
+    fn home_count_tracks_distinct_words_before_card_limit() {
+        let reader =
+            Reader::open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+        let mut rows:Vec<Row>="駅 電車 海 空 水 山 川 猫 犬 明日 時間 日本語 音楽 映画 仕事 朝 昼 夜 食事 学校 先生 学生 家族 友達".split_whitespace().map(|jp|(jp.into(),String::new())).collect();
+        let mut plan = crate::schedule::Schedule::default();
+        assert_eq!(bookmark_count(&reader, &[], &plan), None);
+        let original = bookmark_count(&reader, &rows, &plan).unwrap();
+        assert!(original > 15);
+        rows.push(rows[0].clone());
+        assert_eq!(bookmark_count(&reader, &rows, &plan), Some(original));
+        let station = reader.words("駅");
+        plan.rate(&station[0], true, crate::schedule::now());
+        assert_eq!(bookmark_count(&reader, &rows, &plan), Some(original - 1));
+        assert_eq!(bookmark_count(&reader, &rows[..1], &plan), Some(0));
+    }
+    #[test]
     fn practice_round() {
         let mut b = Book {
             lines: samples(),
@@ -1598,7 +1704,7 @@ mod tests {
                 right: -9000,
                 bottom: -9000,
             };
-            study.home(bounds);
+            study.home(bounds, &r);
             assert!(!study.record);
             HIT.set(Some((406, 35)));
             study.poll(&r, &[]);
@@ -1630,7 +1736,7 @@ mod tests {
             HIT.set(Some((115, 175)));
             assert!(matches!(study.poll(&r, &[]), Action::Launch));
             assert_eq!(IsWindowVisible(study.hwnd), 0);
-            study.home(bounds);
+            study.home(bounds, &r);
             assert!(!study.record);
             HIT.set(Some((95, 280)));
             study.poll(&r, &[]);
@@ -1680,6 +1786,15 @@ mod tests {
                         .unwrap()
                 }
             }
+            study.home_view = true;
+            study.ready_bookmarks = Some(12);
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("home-ready.raw"))
+                    .unwrap();
+            }
+            study.home_view = false;
             study.load(&r, &[("駅".into(), "station".into())], false);
             study.transcript = true;
             study.bookmarks = true;

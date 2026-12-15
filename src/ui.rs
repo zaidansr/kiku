@@ -344,7 +344,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut draft = false;
     let mut review_id: Option<CaptionId> = None;
     if !overlay {
-        study.welcome(screen)
+        study.welcome(screen, &reader)
     }
     use paint::Control;
     let mut recorder = crate::transcripts::Recorder::default();
@@ -726,7 +726,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     study.hide_window();
                     library.open(area(bar));
                 } else {
-                    study.home(area(bar));
+                    study.home(area(bar), &reader);
                 }
             }
             Action::None => {}
