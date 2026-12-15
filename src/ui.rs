@@ -473,6 +473,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     dirty = true;
                 }
+                Event::Skipped(n, count) if n == live.id() => {
+                    notice = Some((Instant::now(), format!("{count} skipped")));
+                    dirty = true;
+                }
                 Event::Level(n, v) if n != 0 && n == live.id() => {
                     if (v - level).abs() > 0.04 {
                         level = v;

@@ -383,6 +383,7 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
                         completed += 1;
                         "English"
                     }
+                    Event::Skipped(id,n) if id==round => anyhow::bail!("Skipped {n} confirmations"),
                     Event::Error(_, s) => anyhow::bail!(s),
                     _ => continue,
                 };
