@@ -522,24 +522,42 @@ unsafe fn pasted_text(hwnd: HWND) -> Vec<u16> {
     out
 }
 fn normalize(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(|c| c.to_lowercase())
-        .map(|c| match c {
-            'ァ'..='ヶ' => char::from_u32(c as u32 - 96).unwrap(),
-            'ō' => 'o',
-            'ū' => 'u',
-            'ā' => 'a',
-            'ē' => 'e',
-            'ī' => 'i',
-            _ => c,
-        })
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    append_normalized(&mut out, s);
+    out
+}
+fn append_normalized(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            c if c.is_ascii() => {
+                if !c.is_ascii_whitespace() && c != '\u{b}' {
+                    out.push(c.to_ascii_lowercase());
+                }
+            }
+            'ァ'..='ヶ' => out.push(char::from_u32(ch as u32 - 96).unwrap()),
+            'ぁ'..='ゟ' | '一'..='鿿' => out.push(ch),
+            c if c.is_whitespace() => (),
+            c => out.extend(c.to_lowercase().map(|c| match c {
+                'ō' => 'o',
+                'ū' => 'u',
+                'ā' => 'a',
+                'ē' => 'e',
+                'ī' => 'i',
+                _ => c,
+            })),
+        }
+    }
 }
 fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
     let mut index = rows
         .iter()
-        .map(|(jp, en)| format!("{}\t{}", normalize(jp), normalize(en)))
+        .map(|(jp, en)| {
+            let mut line = String::with_capacity(jp.len() * 3 + en.len() * 2 + 8);
+            append_normalized(&mut line, jp);
+            line.push('\t');
+            append_normalized(&mut line, en);
+            line
+        })
         .collect::<Vec<_>>();
     let mut current = 0;
     for line in String::from_utf8_lossy(bytes).lines() {
@@ -551,7 +569,7 @@ fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
             if matches!(field, "Hiragana" | "Romaji" | "Word meanings") {
                 if let Some(row) = index.get_mut(current) {
                     row.push('\t');
-                    row.push_str(&normalize(text))
+                    append_normalized(row, text)
                 }
             }
         }
@@ -702,38 +720,83 @@ unsafe fn export_cards(hwnd: HWND, source: &Path) -> Result<()> {
 }
 
 struct Session {
+    fingerprint: u64,
     search: Vec<String>,
     path: PathBuf,
     title: String,
     rows: Vec<Row>,
 }
-fn scan(root: &Path) -> Result<Vec<Session>> {
-    if !root.exists() {
-        return Ok(vec![]);
+impl Session {
+    fn remove_if_unchanged(&self) -> Result<()> {
+        ensure!(
+            fingerprint(&fs::read(&self.path)?) == self.fingerprint,
+            "The file changed. Refresh and check the session before deleting it."
+        );
+        fs::remove_file(&self.path)?;
+        Ok(())
     }
-    let mut sessions = vec![];
-    for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if path.extension().and_then(|v| v.to_str()) != Some("txt") {
-            continue;
-        }
-        let metadata = fs::metadata(&path)?;
-        if metadata.len() > 30_000_000 {
-            continue;
-        }
-        if let Ok(text) = fs::read(&path) {
-            if let Ok((title, rows)) = parse(&text) {
-                let search = search_index(&text, &rows);
-                sessions.push(Session {
-                    path,
-                    title,
-                    rows,
-                    search,
-                })
+}
+fn fingerprint(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    hash.write(bytes);
+    hash.finish()
+}
+#[cfg(test)]
+fn scan(root: &Path) -> Result<Vec<Session>> {
+    reload(root, &mut vec![], false)
+}
+fn reload(root: &Path, previous: &mut Vec<Session>, force: bool) -> Result<Vec<Session>> {
+    // Finish enumeration before moving any cached rows. A folder error
+    // must not leave the library with partially updated search indices.
+    let mut paths = vec![];
+    if root.try_exists()? {
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("txt") {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if meta.is_file() && meta.len() <= 30_000_000 {
+                paths.push(path);
             }
         }
     }
-    sessions.sort_by(|a, b| b.path.cmp(&a.path));
+    paths.sort_unstable_by(|a, b| b.cmp(a));
+    if force {
+        previous.clear();
+    }
+    let mut cached = previous
+        .drain(..)
+        .map(|s| (s.path.clone(), s))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut sessions = Vec::with_capacity(paths.len());
+    for path in paths {
+        // Check the actual bytes, including same-length edits and late
+        // translations, even when Windows hasn't changed the timestamp.
+        let Ok(text) = fs::read(&path) else {
+            continue;
+        };
+        let fingerprint = fingerprint(&text);
+        if let Some(old) = cached
+            .remove(&path)
+            .filter(|s| s.fingerprint == fingerprint)
+        {
+            sessions.push(old);
+            continue;
+        }
+        if let Ok((title, rows)) = parse(&text) {
+            let search = search_index(&text, &rows);
+            sessions.push(Session {
+                fingerprint,
+                path,
+                title,
+                rows,
+                search,
+            })
+        }
+    }
     Ok(sessions)
 }
 thread_local! {
@@ -863,15 +926,28 @@ impl Library {
         self.selected_session()
             .is_some_and(|s| s.path.file_name().is_some_and(|name| name == BOOKMARKS))
     }
-    fn refresh(&mut self) {
-        match folder().and_then(|p| scan(&p)) {
-            Ok(s) => {
-                self.sessions = s;
-                self.error.clear()
-            }
-            Err(e) => self.error = e.to_string(),
+    fn refresh(&mut self, force: bool) {
+        if let Err(err) = folder().and_then(|root| self.refresh_from(&root, force)) {
+            self.error = err.to_string();
         }
+    }
+    fn refresh_from(&mut self, root: &Path, force: bool) -> Result<()> {
+        let anchor = self
+            .selected_session()
+            .filter(|_| force || !self.query.is_empty())
+            .map(|s| (s.path.clone(), self.matched_line()));
+        self.sessions = reload(root, &mut self.sessions, force)?;
+        self.error.clear();
         self.refilter();
+        if let Some((path, line)) = anchor {
+            if let Some(index) = self.sessions.iter().position(|s| s.path == path) {
+                if let Some(pos) = self.visible.iter().position(|&item| item == (index, line)) {
+                    self.selected = pos;
+                    self.page = pos / 4;
+                }
+            }
+        }
+        Ok(())
     }
     fn pages(&self) -> usize {
         self.visible.len().div_ceil(4).max(1)
@@ -887,7 +963,7 @@ impl Library {
         self.hover = None;
         self.editing = false;
         INPUT.with_borrow_mut(|v| v.clear());
-        self.refresh();
+        self.refresh(false);
         self.draw().show(
             self.hwnd,
             area.left + (area.right - area.left - W).max(0) / 2,
@@ -989,8 +1065,8 @@ impl Library {
             changed = true
         }
         if let Some((x, y)) = hit {
-            if (84..110).contains(&y) && x > 515 {
-                self.refresh();
+            if (77..111).contains(&y) && (535..626).contains(&x) {
+                self.refresh(true);
                 changed = true
             }
             for i in 0..4 {
@@ -1067,9 +1143,9 @@ impl Library {
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
                 ) == IDYES
             {
-                match fs::remove_file(&session.path) {
-                    Ok(()) => self.refresh(),
-                    Err(e) => self.error = e.to_string(),
+                match session.remove_if_unchanged() {
+                    Ok(()) => self.refresh(false),
+                    Err(e) => crate::ui::error(&format!("Could not delete this session. {e}")),
                 }
                 changed = true
             }
@@ -1523,6 +1599,10 @@ mod tests {
         }
         assert!(!index[0].contains("oldtext"));
         assert_eq!(normalize("NOrō"), "noro");
+        assert_eq!(
+            normalize("電車　アツイ ŌūĀēī\tİ"),
+            "電車あついouaeii\u{307}"
+        );
     }
     #[test]
     fn flashcard_export_roundtrip() {
@@ -1554,11 +1634,126 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Measures synthetic transcript library reloads"]
+    fn library_throughput() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-library-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let entry = Entry {
+            at: 2345,
+            jp: "今日は電車で海に行こう".into(),
+            hira: "きょう は でんしゃ で うみ に いこう".into(),
+            romaji: "kyou wa densha de umi ni ikou".into(),
+            gloss: "today topic train by sea to let's go".into(),
+            en: "Let's take the train to the sea today.".into(),
+        };
+        let data = serialize("Session", &vec![entry; 500]);
+        let paths = (0..80)
+            .map(|i| root.join(format!("{i:03}.txt")))
+            .collect::<Vec<_>>();
+        for p in &paths {
+            fs::write(p, &data).unwrap();
+        }
+        let mut sessions = vec![];
+        for phase in ["cold", "reopen", "one_changed"] {
+            let mut times = vec![];
+            for i in 0..7 {
+                if phase == "cold" {
+                    sessions.clear();
+                }
+                if phase == "one_changed" {
+                    fs::write(&paths[0], format!("{data}English update\t0\tEdit {i}\n")).unwrap();
+                }
+                let start = Instant::now();
+                sessions = reload(&root, &mut sessions, false).unwrap();
+                times.push(start.elapsed().as_micros());
+                assert_eq!(sessions.len(), 80);
+                assert_eq!(sessions[0].search.len(), 500);
+                if phase == "one_changed" {
+                    assert_eq!(sessions.last().unwrap().rows[0].1, format!("Edit {i}"));
+                }
+            }
+            times.sort_unstable();
+            println!("LIB {phase} median={}us max={}us", times[3], times[6]);
+        }
+        for p in paths {
+            fs::remove_file(p).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn library_reuses_only_matching_content() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-reload-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("a.txt");
+        let extra = root.join(BOOKMARKS);
+        let make = |word: &str| {
+            format!("Kiku transcript\nSession\tTest\nJapanese\t駅\nEnglish\ttrain\nJapanese\t海\nEnglish\t{word}\n")
+        };
+        fs::write(&path, make("sea")).unwrap();
+        let mut lib = unsafe { Library::new().unwrap() };
+        lib.refresh_from(&root, false).unwrap();
+        lib.set_query("sea".into());
+        let old = lib.sessions[0].search.as_ptr();
+        fs::write(&extra, make("sea")).unwrap();
+        // A newer session must not take the selected match.
+        let newer = root.join("z.txt");
+        fs::write(&newer, make("sea")).unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.selected_session().unwrap().path, path);
+        assert_eq!(lib.selected_session().unwrap().search.as_ptr(), old);
+        assert_eq!(lib.matched_line(), 1);
+        assert_eq!(lib.visible.len(), 3);
+        fs::write(&extra, make("sky")).unwrap();
+        assert!(lib
+            .sessions
+            .iter()
+            .find(|s| s.path == extra)
+            .unwrap()
+            .remove_if_unchanged()
+            .is_err());
+        assert_eq!(fs::read_to_string(&extra).unwrap(), make("sky"));
+        fs::remove_file(&newer).unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.visible.len(), 1);
+        assert_eq!(lib.selected_session().unwrap().path, path);
+        lib.set_query("sky".into());
+        assert!(lib.is_bookmarks());
+        lib.sessions
+            .iter_mut()
+            .find(|s| s.path == extra)
+            .unwrap()
+            .search
+            .clear();
+        lib.refresh_from(&root, true).unwrap();
+        assert!(lib.is_bookmarks());
+        assert!(lib.refresh_from(&path, false).is_err());
+        assert!(lib.is_bookmarks());
+        fs::remove_file(path).unwrap();
+        fs::remove_file(extra).unwrap();
+        fs::remove_dir(&root).unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert!(lib.sessions.is_empty() && lib.visible.is_empty());
+    }
+
+    #[test]
     fn library_render() {
         unsafe {
             paint::init();
             let mut lib = Library::new().unwrap();
             lib.sessions = vec![Session {
+                fingerprint: 0,
                 search: vec!["海がきれい\tumi".into()],
                 path: PathBuf::from("sample.txt"),
                 title: "2026-12-15  20.30.00".into(),
