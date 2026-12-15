@@ -60,7 +60,7 @@ Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
 
-Kiku Windows Beta 3
+Kiku Windows Beta 4
 
 Open Start Kiku.cmd or app/kiku.exe to see Home.
 Choose Launch bar, Flashcards, or Revision.
@@ -81,4 +81,5 @@ deleted. The limit is 1,000 saved clips. Remove them in Revision or delete the
 Revision folder after closing Kiku. Removing the app alone leaves clips in place.
 "@ | Set-Content "$Destination/READ ME FIRST.txt" -Encoding ascii
 Copy-Item -LiteralPath "$PSScriptRoot/../docs/COMPONENTS.md" -Destination "$Destination/licenses/COMPONENTS.md"
+
 

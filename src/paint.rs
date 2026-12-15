@@ -32,6 +32,7 @@ thread_local! {
     static UNCACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub struct Canvas {
+    paper: bool,
     pixels: *const u8,
     g: *mut GpGraphics,
     b: *mut GpBitmap,
@@ -50,6 +51,46 @@ pub unsafe fn init() {
     assert_eq!(GdiplusStartup(&mut token, &opts, null_mut()), 0);
 }
 impl Canvas {
+    pub unsafe fn paper(w: i32, h: i32) -> Self {
+        let mut c = Self::new(w, h);
+        c.paper = true;
+        c
+    }
+    pub unsafe fn coast(&self, x: i32, y: i32) {
+        let data: &[u8; 292 * 160 * 4] = include_bytes!("coast.bgra");
+        let mut bitmap = null_mut();
+        if GdipCreateBitmapFromScan0(
+            292,
+            160,
+            292 * 4,
+            0xe200b,
+            data.as_ptr() as *mut u8,
+            &mut bitmap,
+        ) == 0
+        {
+            GdipDrawImageRectI(self.g, bitmap.cast(), x, y, 292, 160);
+            GdipDisposeImage(bitmap.cast());
+        }
+    }
+    pub unsafe fn brand(&self, x: f32, y: f32, size: f32, level: f32) {
+        self.rounded(x, y, size, size, size / 3., 0xffed513e);
+        let unit = size / 42.;
+        for (i, h) in [8., 21., 29., 17., 9.].iter().enumerate() {
+            let height = (h + level * 6.) * unit;
+            self.rounded(
+                x + (7.2 + i as f32 * 6.) * unit,
+                y + (size - height) / 2.,
+                3.6 * unit,
+                height,
+                1.8 * unit,
+                0xffffffff,
+            );
+        }
+    }
+    pub unsafe fn left(&self, s: &str, x: f32, y: f32, z: f32, color: u32, bold: bool) {
+        let w = self.text(s, 0., 0., z, 0, bold, false);
+        self.text(s, x + w / 2., y, z, color, bold, false);
+    }
     pub unsafe fn rounded(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
         let mut p = null_mut();
         GdipCreatePath(FillModeWinding, &mut p);
@@ -109,6 +150,7 @@ impl Canvas {
             GdipCreateFontFamilyFromName(wide("Meiryo").as_ptr(), null_mut(), &mut font);
         }
         Self {
+            paper: false,
             pixels: pixels.cast(),
             g,
             b,
@@ -198,7 +240,7 @@ impl Canvas {
                     y - bounds.Y - bounds.Height / 2.,
                     0,
                 );
-                if outline {
+                if outline && !self.paper {
                     let mut pen = null_mut();
                     GdipCreatePen1(0xff10121a, (size * 0.14).max(2.5), UnitPixel, &mut pen);
                     GdipSetPenLineJoin(pen, LineJoinRound);
@@ -253,24 +295,23 @@ impl Drop for Canvas {
 pub const WIDTH: i32 = 476;
 pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas {
     let c = Canvas::new(WIDTH, 50);
-    c.pill(0., 0., 476., 50., 0xda787982);
-    c.pill(1., 1., 474., 48., 0xff1b1b21);
-    let mint = 0xff78efd0;
-    for (i, h) in [6., 14., 9., 5.].iter().enumerate() {
-        let d = h + level * 8.;
-        let x = 16. + i as f32 * 4.;
-        for j in 0..d as i32 {
-            c.pill(
-                x,
-                24. - d / 2. + j as f32,
-                2.5,
-                2.5,
-                if live { mint } else { 0xffbcbcc9 },
-            );
-        }
-    }
-    c.text("Kiku", 55., 25., 15., 0xfff9f9ff, true, false);
-    c.text(state, 126., 25., 12., 0xffc3c4d1, false, false);
+    c.pill(0., 0., 476., 50., 0x9920373e);
+    c.pill(1., 1., 474., 48., 0xfffffaf0);
+    c.brand(11., 10., 30., level);
+    c.text("Kiku", 65., 25., 16., 0xff172d38, true, false);
+    c.text(
+        state,
+        132.,
+        25.,
+        12.,
+        if state.contains("REC") {
+            0xffbd3429
+        } else {
+            0xff156654
+        },
+        true,
+        false,
+    );
     let loading = state.starts_with("Warming");
     c.pill(
         185.,
@@ -278,11 +319,11 @@ pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas
         88.,
         34.,
         if loading {
-            0xffb0b2c2
+            0xffede7d9
         } else if live {
-            0xffffac96
+            0xff172d38
         } else {
-            mint
+            0xffdb4634
         },
     );
     c.text(
@@ -296,7 +337,7 @@ pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas
         229.,
         25.,
         14.,
-        0xff101619,
+        if loading { 0xff172d38 } else { 0xffffffff },
         true,
         false,
     );
@@ -307,12 +348,21 @@ pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas
         ("•••", 416., 13.),
         ("×", 454., 20.),
     ] {
-        c.text(s, x, 25., z, 0xfff5f5fa, true, false);
+        c.text(s, x, 25., z, 0xff172d38, true, false);
     }
     c
 }
 pub unsafe fn captions(words: &[Word], en: &str, width: i32, requested: f32) -> (Canvas, i32) {
-    let (base, step, size) = readings(words, width, requested);
+    themed_captions(words, en, width, requested, false)
+}
+pub unsafe fn themed_captions(
+    words: &[Word],
+    en: &str,
+    width: i32,
+    requested: f32,
+    paper: bool,
+) -> (Canvas, i32) {
+    let (base, step, size) = readings(words, width, requested, paper);
     if en.is_empty() {
         let h = base.h;
         return (base, h);
@@ -345,7 +395,7 @@ impl LiveCaption {
             .as_ref()
             .is_some_and(|((text, w, s), ..)| text == jp && *w == width && *s == size)
         {
-            let (image, step, font) = readings(&reader.words(jp), width, size);
+            let (image, step, font) = readings(&reader.words(jp), width, size, false);
             self.base = Some(((jp.to_owned(), width, size), image, step, font));
             self.translated = None;
         }
@@ -361,7 +411,7 @@ impl LiveCaption {
     }
 }
 
-unsafe fn readings(words: &[Word], width: i32, requested: f32) -> (Canvas, f32, f32) {
+unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (Canvas, f32, f32) {
     let probe = Canvas::new(1, 1);
     let mut size = requested;
     let (spans, rows, fonts) = loop {
@@ -395,10 +445,17 @@ unsafe fn readings(words: &[Word], width: i32, requested: f32) -> (Canvas, f32, 
     let step = size * 1.39;
     let group = step * 4. + 10.;
     let height = (rows.len() as f32 * group + 4.).ceil() as i32;
-    let c = Canvas::new(width, height);
-    let palette = [
-        0xff53f2d2, 0xffffc379, 0xffa7b9ff, 0xffff91b4, 0xff67d8ff, 0xffe1f66b,
-    ];
+    let mut c = Canvas::new(width, height);
+    c.paper = paper;
+    let palette = if paper {
+        [
+            0xff087965, 0xffc54432, 0xff5e51bd, 0xff176caa, 0xffa63868, 0xff7d5e0b,
+        ]
+    } else {
+        [
+            0xff53f2d2, 0xffffc379, 0xffa7b9ff, 0xffff91b4, 0xff67d8ff, 0xffe1f66b,
+        ]
+    };
     let mut y = step / 2. + 4.;
     for (start, end, used) in rows {
         let mut x = (width as f32 - used) / 2.;
@@ -436,7 +493,8 @@ unsafe fn with_english(base: &Canvas, en: &str, step: f32, font: f32) -> Canvas 
         lines.push(&rest[..cut]);
         rest = rest[cut..].trim_start();
     }
-    let c = Canvas::new(width, base.h + (lines.len() as f32 * step).ceil() as i32);
+    let mut c = Canvas::new(width, base.h + (lines.len() as f32 * step).ceil() as i32);
+    c.paper = base.paper;
     GdipFlush(base.g, 1);
     GdipDrawImageRectI(c.g, base.b.cast(), 0, 0, width, base.h);
     let mut y = base.h as f32 + step / 2.;
@@ -446,7 +504,7 @@ unsafe fn with_english(base: &Canvas, en: &str, step: f32, font: f32) -> Canvas 
             width as f32 / 2.,
             y - 6.,
             font,
-            0xffffffff,
+            if base.paper { 0xff172d38 } else { 0xffffffff },
             true,
             true,
         );

@@ -14,12 +14,12 @@ use windows_sys::Win32::{
 
 const W: i32 = 574;
 const H: i32 = 482;
-const WHITE: u32 = 0xfff7f9ff;
-const MINT: u32 = 0xff78efd0;
-const DIM: u32 = 0xffbac4d4;
-const BG: u32 = 0xff181b24;
-const BUTTON: u32 = 0xff303644;
-const PEACH: u32 = 0xffffad99;
+const INK: u32 = 0xff172d38;
+const GREEN: u32 = 0xff126857;
+const DIM: u32 = 0xff465961;
+const BG: u32 = 0xfffffaf0;
+const BUTTON: u32 = 0xffeee9dd;
+const CORAL: u32 = 0xffcc402f;
 type Row = (String, String);
 type Phrase = (Vec<Word>, String);
 fn samples() -> Vec<Phrase> {
@@ -278,108 +278,97 @@ impl Study {
         SetForegroundWindow(self.hwnd);
     }
     unsafe fn dashboard(&self) -> Canvas {
-        let c = Canvas::new(W, H);
-        c.background(0xff121823);
-        let txt = |s: &str, x: f32, y: f32, z: f32, color, bold| {
-            c.text(s, x, y, z, color, bold, false);
-        };
-        c.rounded(24., 18., 37., 37., 11., MINT);
-        for (i, h) in [9., 18., 24., 14., 7.].iter().enumerate() {
-            c.rounded(31. + i as f32 * 5., 36. - h / 2., 3., *h, 1., BG);
-        }
-        txt("Kiku", 100., 36., 23., WHITE, true);
-        txt("WINDOWS   /   BETA", 205., 37., 11., DIM, true);
-        txt("−", 493., 33., 23., DIM, false);
-        txt("×", 541., 33., 24., WHITE, false);
-        c.rounded(24., 76., 526., 144., 22., 0xff213639);
-        txt("Live captions", 128., 111., 27., MINT, true);
-        txt(
-            "Watch with Japanese and English.",
-            164.,
-            144.,
-            16.,
-            WHITE,
-            false,
-        );
-        c.pill(43., 165., 165., 39., MINT);
-        txt("Launch bar   →", 126., 184., 16., BG, true);
-        for i in 0..29 {
-            let h =
-                10. + (i as f32 * 0.39).sin().abs() * ((i as f32 * 0.65).cos().abs() * 57. + 31.);
-            c.rounded(
-                334. + i as f32 * 6.7,
-                149. - h / 2.,
-                4.,
-                h,
-                2.,
-                if i % 4 == 1 { 0xfff9c48f } else { MINT },
-            );
-        }
-        for (x, title, subtitle, color) in [
+        let c = Canvas::paper(W, H);
+        c.background(BG);
+        c.brand(25., 17., 38., 0.);
+        c.left("Kiku", 73., 35., 27., INK, true);
+        c.pill(146., 23., 64., 25., 0xffd9efe3);
+        c.text("BETA", 178., 35., 11., GREEN, true, false);
+        c.text("−", 493., 33., 23., DIM, false, false);
+        c.text("×", 541., 33., 24., INK, false, false);
+        c.coast(282, 60);
+        c.left("Live captions", 25., 106., 32., INK, true);
+        c.left("Learn Japanese as you watch.", 26., 142., 16., DIM, false);
+        c.pill(25., 168., 170., 43., 0xffaa3327);
+        c.pill(25., 165., 170., 43., CORAL);
+        c.text("Launch bar   →", 110., 186., 16., 0xffffffff, true, false);
+        for (x, title, subtitle, fill, accent) in [
             (
                 24.,
                 "Flashcards",
-                "Reveal words and quiz yourself",
-                0xffc0b6ff,
+                "Flip a card or take a quiz.",
+                0xffffe3b4,
+                0xff92551a,
             ),
-            (294., "Revision", "Read and replay captions", 0xffffbb9d),
+            (
+                294.,
+                "Revision",
+                "Read and replay captions.",
+                0xffd9efe3,
+                GREEN,
+            ),
         ] {
-            c.rounded(x, 234., 256., 116., 19., 0xff242b3b);
-            c.rounded(x + 19., 252., 32., 5., 2., color);
-            txt(
-                title,
-                x + if x < 50. { 79. } else { 66. },
-                282.,
-                22.,
-                color,
-                true,
-            );
-            txt("↗", x + 226., 278., 22., color, true);
-            txt(
-                subtitle,
-                x + if x < 50. { 116. } else { 99. },
-                320.,
-                14.,
-                WHITE,
-                false,
-            );
+            c.rounded(x, 234., 256., 116., 19., fill);
+            if x < 100. {
+                c.rounded(x + 23., 249., 23., 16., 4., accent);
+                c.rounded(x + 18., 254., 23., 16., 4., fill);
+                c.rounded(x + 19., 255., 21., 14., 3., accent);
+                c.rounded(x + 21., 257., 17., 10., 2., fill);
+            } else {
+                for (i, h) in [8., 16., 23., 13., 8.].iter().enumerate() {
+                    c.rounded(x + 20. + i as f32 * 5., 260. - h / 2., 3., *h, 1.4, accent);
+                }
+            }
+            c.text("↗", x + 225., 260., 20., INK, true, false);
+            c.left(title, x + 20., 292., 23., INK, true);
+            c.left(subtitle, x + 20., 323., 15., INK, false);
         }
-        c.rounded(24., 364., 526., 94., 18., 0xff1d2533);
-        txt("Save audio for revision", 132., 390., 17., WHITE, true);
-        txt(
+        c.rounded(24., 364., 526., 94., 18., 0xffe5dfd1);
+        c.rounded(25., 365., 524., 92., 17., 0xfffffefa);
+        c.left("Save audio for revision", 44., 391., 17., INK, true);
+        c.text(
             &format!("{} saved", self.archive.clips.len()),
-            399.,
             390.,
+            391.,
             14.,
             DIM,
             false,
+            false,
         );
         c.pill(
-            459.,
-            375.,
-            72.,
+            451.,
+            376.,
+            78.,
             30.,
-            if self.record { MINT } else { BUTTON },
+            if self.record { GREEN } else { 0xffeae6db },
         );
-        txt(
+        c.pill(
+            if self.record { 503. } else { 455. },
+            380.,
+            22.,
+            22.,
+            0xffffffff,
+        );
+        c.text(
             if self.record { "ON" } else { "OFF" },
-            495.,
-            390.,
-            13.,
-            if self.record { BG } else { WHITE },
+            if self.record { 477. } else { 501. },
+            391.,
+            12.,
+            if self.record { 0xffffffff } else { INK },
             true,
+            false,
         );
-        txt(
-            "Saves confirmed speech clips on this PC while listening.",
-            225.,
+        c.left(
+            "Keep short clips on this PC while listening.",
+            44.,
             419.,
             14.,
             DIM,
             false,
         );
-        txt(
-            "Audio from other apps may be included.",
-            172.,
+        c.left(
+            "Clips may include sound from other apps.",
+            44.,
             439.,
             14.,
             DIM,
@@ -418,13 +407,19 @@ impl Study {
             c.text(s, x, y, z * (484. / w.max(1.)).min(1.), col, true, true);
         };
         let button = |s: &str, x: f32, w: f32, col| {
-            c.pill(x, 411., w, 50., col);
+            c.pill(
+                x,
+                411.,
+                w,
+                50.,
+                if col == GREEN { 0xffdf4534 } else { BUTTON },
+            );
             c.text(
                 s,
                 x + w / 2.,
                 436.,
                 16.,
-                if col == BUTTON { WHITE } else { BG },
+                if col == BUTTON { INK } else { BG },
                 true,
                 false,
             );
@@ -437,38 +432,47 @@ impl Study {
                 16.,
                 DIM,
             );
-            c.rounded(30., 124., 514., 260., 20., 0xff242b3b);
+            c.rounded(30., 129., 514., 260., 20., 0xffefc995);
+            c.rounded(30., 124., 514., 260., 20., 0xffffe3b4);
+            c.pill(53., 145., 468., 5., 0xfff5cd92);
+            c.pill(
+                53.,
+                145.,
+                (468. * (b.pos + 1) as f32 / b.deck.len() as f32).max(5.),
+                5.,
+                CORAL,
+            );
             text(
                 &w[0],
                 287.,
                 if self.revealed { 184. } else { 233. },
                 44.,
-                WHITE,
+                INK,
             );
             if self.revealed {
-                text(&format!("{}    {}", w[1], w[2]), 287., 257., 22., MINT);
-                text(&w[3], 287., 321., 22., PEACH);
+                text(&format!("{}    {}", w[1], w[2]), 287., 257., 22., GREEN);
+                text(&w[3], 287., 321., 22., CORAL);
                 button("Study again", 24., 166., BUTTON);
                 button("Read phrase", 204., 166., BUTTON);
-                button("Got it", 384., 166., MINT);
+                button("Got it", 384., 166., GREEN);
             } else {
                 text("Recall the reading and meaning", 287., 322., 17., DIM);
-                button("Show answer", 175., 224., MINT);
+                button("Show answer", 175., 224., GREEN);
             }
         } else if b.deck.is_empty() {
-            text("No words with meanings yet", 287., 224., 25., WHITE);
-            button("Use samples", 175., 224., MINT);
+            text("No words with meanings yet", 287., 224., 25., INK);
+            button("Use samples", 175., 224., GREEN);
         } else {
             text(
                 &format!("{} of {} remembered", b.pos - b.missed.len(), b.pos),
                 287.,
                 232.,
                 32.,
-                MINT,
+                GREEN,
             );
             button("New deck", 24., 210., BUTTON);
             if !b.missed.is_empty() {
-                button("Retry missed", 310., 240., MINT)
+                button("Retry missed", 310., 240., GREEN)
             }
         }
     }
@@ -703,7 +707,7 @@ impl Study {
             return self.dashboard();
         }
         let b = &self.book;
-        let c = Canvas::new(W, H);
+        let c = Canvas::paper(W, H);
         c.background(BG);
         let label = |s: &str, x: f32, y: f32, size: f32, color, max: f32| {
             let width = c.text(s, -5000., -100., size, 0, true, true);
@@ -718,7 +722,16 @@ impl Study {
             );
         };
         let btn = |s: &str, x: f32, y: f32, w: f32, h: f32, color| {
-            c.pill(x, y, w, h, color);
+            let fill = if y < 55. && color == GREEN {
+                INK
+            } else if y >= 410. && color == GREEN {
+                0xffdf4534
+            } else if y == 65. && color == BUTTON {
+                0xffd9efe3
+            } else {
+                color
+            };
+            c.pill(x, y, w, h, fill);
             let width = c.text(s, -5000., -100., 16., 0, true, true);
             let size = 16. * ((w - 22.) / width.max(1.)).min(1.);
             c.text(
@@ -726,7 +739,7 @@ impl Study {
                 x + w / 2.,
                 y + h / 2.,
                 size,
-                if color == BUTTON { WHITE } else { BG },
+                if color == BUTTON { INK } else { BG },
                 true,
                 false,
             );
@@ -739,7 +752,7 @@ impl Study {
             116.,
             39.,
             if !self.cards_view && !b.practice {
-                MINT
+                GREEN
             } else {
                 BUTTON
             },
@@ -750,7 +763,7 @@ impl Study {
             12.,
             117.,
             39.,
-            if self.cards_view { MINT } else { BUTTON },
+            if self.cards_view { GREEN } else { BUTTON },
         );
         btn(
             "Quiz",
@@ -758,9 +771,9 @@ impl Study {
             12.,
             107.,
             39.,
-            if b.practice { MINT } else { BUTTON },
+            if b.practice { GREEN } else { BUTTON },
         );
-        label("×", 545., 31., 24., WHITE, 30.);
+        label("×", 545., 31., 24., INK, 30.);
         btn(
             if self.library {
                 "Saved  ⇄"
@@ -781,7 +794,7 @@ impl Study {
         }
         if !b.practice {
             if self.library {
-                btn("Replay", 190., 65., 98., 38., MINT);
+                btn("Replay", 190., 65., 98., 38., GREEN);
                 btn("Delete", 297., 65., 88., 38., BUTTON);
             }
             label(
@@ -793,10 +806,12 @@ impl Study {
                 156.,
             );
             let (ws, en) = &b.lines[b.page];
-            let (card, _) = paint::captions(ws, en, 546, 23.);
+            let (card, _) = paint::themed_captions(ws, en, 520, 22., true);
+            c.rounded(18., 116., 538., 282., 20., 0xffe0dbd1);
+            c.rounded(19., 117., 536., 280., 19., 0xffffffff);
             c.study_card(&card);
             btn("Previous", 22., 411., 145., 50., BUTTON);
-            btn("Quiz", 200., 411., 174., 50., MINT);
+            btn("Quiz", 200., 411., 174., 50., GREEN);
             btn("Next", 407., 411., 145., 50., BUTTON);
         } else {
             btn(
@@ -834,13 +849,13 @@ impl Study {
                     DIM,
                     500.,
                 );
-                label(&word[0], 287., 173., 36., WHITE, 510.);
+                label(&word[0], 287., 173., 36., INK, 510.);
                 let answer = &word[b.field()];
                 for (i, s) in b.choices.iter().enumerate() {
                     let color = if b.pick.is_some() && s == answer {
-                        MINT
+                        GREEN
                     } else if b.pick == Some(i) {
-                        PEACH
+                        CORAL
                     } else {
                         BUTTON
                     };
@@ -864,7 +879,7 @@ impl Study {
                         287.,
                         349.,
                         17.,
-                        if ok { MINT } else { PEACH },
+                        if ok { GREEN } else { CORAL },
                         518.,
                     );
                     label(
@@ -872,7 +887,7 @@ impl Study {
                         287.,
                         380.,
                         18.,
-                        WHITE,
+                        INK,
                         526.,
                     );
                 }
@@ -888,11 +903,11 @@ impl Study {
                         411.,
                         185.,
                         50.,
-                        MINT,
+                        GREEN,
                     )
                 }
             } else if total == 0 {
-                label("No words for this quiz yet", 287., 187., 26., WHITE, 515.);
+                label("No words for this quiz yet", 287., 187., 26., INK, 515.);
                 label(
                     "Try the other quiz, switch to samples, or listen longer.",
                     287.,
@@ -908,7 +923,7 @@ impl Study {
                     287.,
                     190.,
                     37.,
-                    MINT,
+                    GREEN,
                     510.,
                 );
                 label(
@@ -920,12 +935,12 @@ impl Study {
                     287.,
                     253.,
                     18.,
-                    WHITE,
+                    INK,
                     520.,
                 );
                 btn("New round", 22., 411., 213., 50., BUTTON);
                 if !b.missed.is_empty() {
-                    btn("Retry missed words", 310., 411., 242., 50., MINT)
+                    btn("Retry missed words", 310., 411., 242., 50., GREEN)
                 }
             }
         }
@@ -1005,6 +1020,9 @@ mod tests {
             assert_eq!(study.links[0], 0);
             assert_eq!(study.book.lines[0].1, "Let's take the train.");
             if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                paint::toolbar("Ready", false, false, 0.)
+                    .export(std::path::Path::new(&path).join("newbar.raw"))
+                    .unwrap();
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("saved.raw"))
