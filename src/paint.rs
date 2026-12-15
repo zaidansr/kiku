@@ -489,6 +489,68 @@ pub fn control(x: i32) -> Control {
         _ => Control::None,
     }
 }
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub struct BarStyle {
+    pub live: bool,
+    pub hide: bool,
+    pub recording: Option<usize>,
+    pub hover: Control,
+    pub bookmark: Option<bool>,
+}
+impl BarStyle {
+    unsafe fn draw(self, state: &str, level: f32) -> Canvas {
+        player_bar(
+            state,
+            self.live,
+            self.hide,
+            level,
+            self.recording,
+            self.hover,
+            self.bookmark,
+        )
+    }
+}
+struct BarFrame {
+    state: String,
+    style: BarStyle,
+    level: f32,
+    image: Canvas,
+}
+#[derive(Default)]
+pub struct PlayerBar(Option<BarFrame>);
+impl PlayerBar {
+    pub unsafe fn render(&mut self, state: &str, style: BarStyle, level: f32) -> &Canvas {
+        let level = if style.live { level.clamp(0., 1.) } else { 0. };
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|f| f.style == style && f.state == state)
+        {
+            self.0 = Some(BarFrame {
+                state: state.to_owned(),
+                style,
+                level,
+                image: style.draw(state, level),
+            });
+        }
+        let frame = self.0.as_mut().unwrap();
+        if frame.level != level {
+            // Erase the antialiased edges too. Painting over the old logo
+            // directly would leave a ghost when the waveform shrinks.
+            let mut brush = null_mut();
+            GdipCreateSolidFill(BAR_PAPER, &mut brush);
+            GdipSetSmoothingMode(frame.image.g, SmoothingModeNone);
+            GdipFillRectangleI(frame.image.g, brush.cast(), 10, 8, 38, 38);
+            GdipSetSmoothingMode(frame.image.g, SmoothingModeAntiAlias);
+            GdipDeleteBrush(brush.cast());
+            frame.image.brand(12., 10., 34., level);
+            frame.level = level;
+        }
+        &frame.image
+    }
+}
+const BAR_PAPER: u32 = 0xfff8f8f5;
+
 pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas {
     player_bar(state, live, hide, level, None, Control::None, None)
 }
@@ -503,7 +565,7 @@ pub unsafe fn player_bar(
 ) -> Canvas {
     let c = Canvas::paper(WIDTH, BAR_HEIGHT);
     c.rounded(0., 0., 624., 54., 19., 0x70203940);
-    c.rounded(1., 1., 622., 52., 18., 0xfff8f8f5);
+    c.rounded(1., 1., 622., 52., 18., BAR_PAPER);
     c.brand(12., 10., 34., if live { level } else { 0. });
     c.left("Kiku", 56., 18., 16., INK, true);
     let loading = state.starts_with("Warming");
@@ -654,6 +716,95 @@ pub unsafe fn player_bar(
     c.icon(Icon::Home, 553., 27., 16., GREEN);
     c.text("Home", 587., 27., 13., GREEN, true, false);
     c
+}
+#[cfg(test)]
+fn active_style() -> BarStyle {
+    BarStyle {
+        live: true,
+        hide: false,
+        recording: Some(3),
+        hover: Control::None,
+        bookmark: Some(false),
+    }
+}
+#[test]
+fn player_meter_matches_fresh_frames() {
+    unsafe fn pixels(image: &Canvas) -> &[u8] {
+        GdipFlush(image.g, 1);
+        std::slice::from_raw_parts(image.pixels, (image.w * image.h * 4) as usize)
+    }
+    unsafe {
+        init();
+        let mut cached = PlayerBar::default();
+        let mut style = active_style();
+        for i in 0..48 {
+            let state = match i {
+                0..=22 => "Listening",
+                23..=35 => "Bookmarked",
+                36..=39 => "Audio on",
+                40..=43 => "Load failed",
+                _ => "Ready",
+            };
+            match i {
+                10 => style.hover = Control::Record,
+                15 => style.bookmark = Some(true),
+                18 => style.hide = true,
+                20 => style.recording = Some(1050),
+                28 => style.recording = None,
+                31 => style.hover = Control::Bookmark,
+                34 => style.bookmark = None,
+                40 => style.live = false,
+                _ => {}
+            }
+            let level = [0., 1., 0., 0.87, 0.52, 0.15][i % 6];
+            let fresh = style.draw(state, level);
+            let frame = cached.render(state, style, level);
+            if let Some(n) = pixels(frame)
+                .iter()
+                .zip(pixels(&fresh))
+                .position(|(a, b)| a != b)
+            {
+                panic!(
+                    "Mismatch frame {i}, x={} y={}",
+                    n / 4 % WIDTH as usize,
+                    n / 4 / WIDTH as usize
+                );
+            }
+        }
+    }
+}
+#[test]
+#[ignore = "Compares live meter painting costs"]
+fn player_meter_throughput() {
+    unsafe {
+        init();
+        let style = active_style();
+        let mut cached = PlayerBar::default();
+        let mut timings = [Vec::new(), Vec::new()];
+        for i in 0..510 {
+            let level = (i * 37 % 101) as f32 / 100.;
+            for mode in [i % 2, 1 - i % 2] {
+                let start = std::time::Instant::now();
+                if mode == 0 {
+                    let frame = style.draw("Listening", level);
+                    GdipFlush(frame.g, 1);
+                } else {
+                    let frame = cached.render("Listening", style, level);
+                    GdipFlush(frame.g, 1);
+                }
+                if i >= 10 {
+                    timings[mode].push(start.elapsed().as_nanos());
+                }
+            }
+        }
+        for (name, values) in ["fresh", "cached"].into_iter().zip(&mut timings) {
+            values.sort_unstable();
+            println!(
+                "METER {name} median {} ns p95 {} ns",
+                values[250], values[474]
+            );
+        }
+    }
 }
 #[test]
 fn toolbar_controls() {

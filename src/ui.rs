@@ -343,6 +343,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut engine = EngineState::Cold;
     let mut hide = false;
     let mut level = 0.;
+    let mut player_bar = paint::PlayerBar::default();
     let mut size = 23f32;
     let mut history = History::default();
 
@@ -442,6 +443,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 }
                 Event::Error(n, s) if n == 0 || n == id => {
                     live.stop();
+                    level = 0.;
                     finish(&mut recorder);
                     menu.close();
                     if n == 0 {
@@ -452,7 +454,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     dirty = true;
                 }
-                Event::Level(n, v) if n == id => {
+                Event::Level(n, v) if n != 0 && n == live.id() => {
                     if (v - level).abs() > 0.04 {
                         level = v;
                         dirty = true;
@@ -490,6 +492,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                                 }
                                 Err(e) => {
                                     study.record = false;
+                                    dirty = true;
                                     error(&format!("Audio saving stopped. {e}"))
                                 }
                             }
@@ -532,6 +535,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     if let Some(index) = clip_indices.remove(&key) {
                         if let Err(e) = study.archive.translate(index, &s) {
                             study.record = false;
+                            dirty = true;
                             error(&format!("Audio saving stopped. {e}"))
                         }
                     }
@@ -855,16 +859,19 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             } else {
                 "Ready"
             };
-            paint::player_bar(
-                state,
-                live.id() != 0,
-                hide,
-                level,
-                recorder.active().then(|| recorder.count()),
-                hover,
-                bookmark_state,
-            )
-            .show(bar, bx, by);
+            player_bar
+                .render(
+                    state,
+                    paint::BarStyle {
+                        live: live.id() != 0,
+                        hide,
+                        recording: recorder.active().then(|| recorder.count()),
+                        hover,
+                        bookmark: bookmark_state,
+                    },
+                    level,
+                )
+                .show(bar, bx, by);
             dirty = false;
         }
         if changed || moved {
