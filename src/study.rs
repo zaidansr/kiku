@@ -85,6 +85,7 @@ struct Book {
     lines: Vec<Phrase>,
     page: usize,
     practice: bool,
+    card_context: bool,
     kana: bool,
     deck: Vec<(usize, Word)>,
     pos: usize,
@@ -132,6 +133,7 @@ impl Book {
         self.build_deck(retry, true);
     }
     fn build_deck(&mut self, retry: bool, cards: bool) {
+        self.card_context = false;
         let f = self.field();
         let mut seen = HashSet::new();
         self.deck = if retry {
@@ -314,7 +316,11 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             0
         }
         // A held key must not carry through to the next screen.
-        WM_KEYDOWN if matches!(w, 13 | 32 | 27) && l & (1 << 30) != 0 => 0,
+        WM_KEYDOWN
+            if matches!(w, 13 | 32 | 27 | 0x31..=0x33 | 0x4e | 0x52) && l & (1 << 30) != 0 =>
+        {
+            0
+        }
         WM_KEYDOWN if w == 27 => {
             HIT.set(Some((541, 30)));
             0
@@ -440,6 +446,7 @@ impl Study {
             .and_then(|(rows, plan)| bookmark_count(reader, &rows, &plan));
         self.archive.stop();
         self.home_view = true;
+        self.book.card_context = false;
         self.home_focus = None;
         HOME_KEYS.with_borrow_mut(Vec::clear);
         self.record = false;
@@ -947,7 +954,7 @@ impl Study {
             let w = c.text(s, -1000., -100., z, 0, true, true);
             c.text(s, x, y, z * (484. / w.max(1.)).min(1.), col, true, true);
         };
-        let button = |s: &str, x: f32, w: f32, col| {
+        let button = |s: &str, key: &str, x: f32, w: f32, col| {
             c.rounded(
                 x,
                 411.,
@@ -962,12 +969,33 @@ impl Study {
                     BUTTON
                 },
             );
+            let key_width = if key.len() > 1 { 54. } else { 23. };
+            let foreground = if col == BUTTON { INK } else { BG };
+            c.rounded(
+                x + 11.,
+                424.,
+                key_width,
+                24.,
+                6.,
+                if col == GREEN { 0xff267e6c } else { 0xfffbfcfb },
+            );
+            c.text(
+                key,
+                x + 11. + key_width / 2.,
+                436.,
+                12.,
+                foreground,
+                true,
+                false,
+            );
+            let span = w - key_width - 30.;
+            let width = c.text(s, -1000., -100., 15., 0, true, true);
             c.text(
                 s,
-                x + w / 2.,
+                x + key_width + 19. + span / 2.,
                 436.,
-                16.,
-                if col == BUTTON { INK } else { BG },
+                15. * (span / width.max(1.)).min(1.),
+                foreground,
                 true,
                 false,
             );
@@ -1020,8 +1048,8 @@ impl Study {
             if self.revealed {
                 text(&format!("{}    {}", w[1], w[2]), 287., 257., 22., GREEN);
                 text(&w[3], 287., 321., 22., CORAL);
-                button("Study again", 24., 166., BUTTON);
-                button("Read phrase", 204., 166., BUTTON);
+                button("Study again", "1", 24., 166., BUTTON);
+                button("Read phrase", "2", 204., 166., BUTTON);
                 let next = b
                     .schedule
                     .as_ref()
@@ -1031,14 +1059,14 @@ impl Study {
                     Some(1) => "Got it · 1 day".into(),
                     Some(days) => format!("Got it · {days} days"),
                 };
-                button(&label, 384., 166., GREEN);
+                button(&label, "3", 384., 166., GREEN);
             } else {
                 text("Recall the reading and meaning", 287., 322., 17., DIM);
-                button("Show answer", 175., 224., GREEN);
+                button("Show answer", "Space", 175., 224., GREEN);
             }
         } else if b.deck.is_empty() {
             text("No words with meanings yet", 287., 224., 25., INK);
-            button("Use samples", 175., 224., GREEN);
+            button("Use samples", "Space", 175., 224., GREEN);
         } else {
             text(
                 &format!("{} of {} remembered", b.pos - b.missed.len(), b.pos),
@@ -1050,21 +1078,53 @@ impl Study {
             if b.schedule.is_some() {
                 text("Bookmark progress saved on this PC", 287., 284., 15., DIM);
             }
-            button("New deck", 24., 210., BUTTON);
+            button("New deck", "N", 24., 210., BUTTON);
             if !b.missed.is_empty() {
-                button("Retry missed", 310., 240., GREEN)
+                button("Retry missed", "R", 310., 240., GREEN)
             }
         }
+    }
+    // Route keys to the same controls as the pointer so each rating is saved once.
+    fn card_key(&self, key: usize) -> Option<(i32, i32)> {
+        let b = &self.book;
+        let confirm = matches!(key, 13 | 32);
+        let x = if b.deck.is_empty() || (self.card().is_some() && !self.revealed) {
+            confirm.then_some(280)
+        } else if self.card().is_none() {
+            match key {
+                0x4e => Some(110),
+                0x52 if !b.missed.is_empty() => Some(430),
+                _ if confirm => Some(if b.missed.is_empty() { 110 } else { 430 }),
+                _ => None,
+            }
+        } else {
+            match key {
+                0x31 => Some(100),
+                0x32 => Some(280),
+                0x33 | 13 | 32 => Some(470),
+                _ => None,
+            }
+        };
+        x.map(|x| (x, 434))
+    }
+    fn return_to_card(&mut self) {
+        self.book.card_context = false;
+        self.cards_view = true;
+        self.book.practice = false;
     }
     fn card_click(&mut self, r: &Reader, x: i32, y: i32) {
         let b = &mut self.book;
         if b.pos == b.deck.len() {
             if (411..461).contains(&y) {
                 if b.deck.is_empty() {
-                    self.load(r, &[], true)
+                    if (175..399).contains(&x) {
+                        self.load(r, &[], true)
+                    }
                 } else if (24..234).contains(&x) {
+                    self.revealed = false;
                     b.restart_cards(false)
                 } else if (310..550).contains(&x) && !b.missed.is_empty() {
+                    self.revealed = false;
                     b.restart_cards(true)
                 }
             }
@@ -1077,6 +1137,7 @@ impl Study {
         } else if (411..461).contains(&y) {
             if (204..370).contains(&x) {
                 b.page = b.deck[b.pos].0;
+                b.card_context = true;
                 self.cards_view = false
             } else if (24..190).contains(&x) || (384..550).contains(&x) {
                 if self.bookmarks && !self.sample && b.schedule.is_some() {
@@ -1208,6 +1269,7 @@ impl Study {
         {
             self.load(r, history, false)
         }
+        self.book.card_context = false;
         self.book.practice = practice;
         let x = area.left + (area.right - area.left - W).max(0) / 2;
         let y = area.top + (area.bottom - area.top - H).max(0) / 2;
@@ -1247,12 +1309,11 @@ impl Study {
                 0x27 | 13 | 32 => HIT.set(Some((475, 426))),
                 _ => {}
             }
-        } else if key != 0 && !self.home_view {
+        } else if key != 0 && !self.home_view && HIT.get().is_none() {
             match key {
                 0x48 => return Action::Home,
-                0x20 | 0x0d if self.cards_view => {
-                    HIT.set(Some((if self.revealed { 470 } else { 280 }, 434)))
-                }
+                _ if self.cards_view => HIT.set(self.card_key(key)),
+                0x32 if self.book.card_context => HIT.set(Some((285, 434))),
                 0x20 | 0x0d if self.book.practice && self.book.pick.is_some() => {
                     HIT.set(Some((470, 434)))
                 }
@@ -1360,21 +1421,22 @@ impl Study {
                 self.book.practice = false
             }
             if (248..365).contains(&x) {
-                if !self.cards_view {
+                if !self.cards_view && !self.book.card_context {
                     self.book.kana = false;
                     self.book.restart_cards(false);
                     self.revealed = false
                 }
-                self.cards_view = true;
-                self.book.practice = false
+                self.return_to_card()
             }
             if (373..480).contains(&x) {
-                if self.cards_view {
+                if self.cards_view || self.book.card_context {
                     self.book.restart(false)
                 }
                 self.cards_view = false;
                 self.book.practice = true
             }
+        } else if self.book.card_context && (411..461).contains(&y) && (200..374).contains(&x) {
+            self.return_to_card()
         } else if self.transcript && (65..104).contains(&y) && (22..182).contains(&x) {
             self.hide_window();
             return Action::Transcripts;
@@ -1652,7 +1714,18 @@ impl Study {
                 50.,
                 BUTTON,
             );
-            btn("Quiz", 200., 411., 174., 50., GREEN);
+            btn(
+                if b.card_context {
+                    "Back to card   ·   2"
+                } else {
+                    "Quiz"
+                },
+                200.,
+                411.,
+                174.,
+                50.,
+                GREEN,
+            );
             btn(
                 if split.is_some_and(|l| b.page + 1 < l.first + l.parts) {
                     "Next part"
@@ -2109,7 +2182,63 @@ mod tests {
             study.card_click(&r, 77, 434);
             assert_eq!(study.book.missed.len(), 1);
             assert_eq!(study.book.pos, 1);
-            study.cards_view = false;
+            let original = study.book.deck.clone();
+            let missed = study.book.missed.clone();
+            for key in [32, 0x32, 39] {
+                KEY.set(key);
+                study.poll(&r, &[]);
+            }
+            assert!(study.book.card_context && !study.cards_view);
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("card-context.raw"))
+                    .unwrap();
+            }
+            KEY.set(0x32);
+            study.poll(&r, &[]);
+            assert!(study.cards_view && study.revealed && !study.book.card_context);
+            assert_eq!(study.book.pos, 1);
+            assert_eq!(study.book.deck, original);
+            assert_eq!(study.book.missed, missed);
+            KEY.set(0x32);
+            study.poll(&r, &[]);
+            assert_eq!(study.book.page, original[1].0);
+            HIT.set(Some((306, 30)));
+            study.poll(&r, &[]);
+            assert_eq!(study.book.deck, original);
+            assert_eq!(study.book.missed, missed);
+            assert!(study.revealed);
+            KEY.set(0x33);
+            study.poll(&r, &[]);
+            assert_eq!(study.book.pos, 2);
+            assert!(!study.revealed);
+            study.book.pos = study.book.deck.len();
+            KEY.set(0x52);
+            study.poll(&r, &[]);
+            assert_eq!(study.book.deck, missed);
+            assert!(!study.revealed);
+            for key in [32, 13, 13] {
+                KEY.set(key);
+                study.poll(&r, &[]);
+            }
+            assert_eq!(study.book.deck.len(), 15);
+            assert_eq!(study.book.pos, 0);
+            study.book.deck.clear();
+            study.card_click(&r, 100, 434);
+            assert!(study.book.deck.is_empty());
+            KEY.set(32);
+            study.poll(&r, &[]);
+            assert!(!study.book.deck.is_empty());
+            for key in [32, 0x32] {
+                KEY.set(key);
+                study.poll(&r, &[]);
+            }
+            assert!(study.book.card_context);
+            HIT.set(Some((423, 30)));
+            study.poll(&r, &[]);
+            assert!(study.book.practice && !study.book.card_context && !study.cards_view);
+            assert_eq!(study.book.pos, 0);
             study.open_transcript(
                 &r,
                 &[("海".into(), "sea".into()), ("駅".into(), "station".into())],
