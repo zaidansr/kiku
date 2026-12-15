@@ -8,6 +8,7 @@ mod live;
 mod menu;
 mod paint;
 mod reading;
+mod schedule;
 mod speech;
 mod study;
 mod transcripts;

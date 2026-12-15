@@ -340,6 +340,7 @@ impl Drop for Recorder {
 const BOOKMARKS: &str = "Bookmarks.txt";
 #[derive(Default)]
 pub struct Bookmarks {
+    schedule: crate::schedule::Schedule,
     rows: Vec<Row>,
     readings: std::collections::HashMap<String, String>,
 }
@@ -366,7 +367,12 @@ impl Bookmarks {
                 }
             }
         }
-        Ok(Self { rows, readings })
+        let schedule = crate::schedule::Schedule::read(std::str::from_utf8(&contents)?);
+        Ok(Self {
+            rows,
+            readings,
+            schedule,
+        })
     }
     pub fn refresh(&mut self) -> Result<()> {
         *self = Self::load(&folder()?)?;
@@ -384,6 +390,7 @@ impl Bookmarks {
         }
         fs::create_dir_all(root)?;
         let mut out = serialize("Bookmarks", &[]);
+        self.schedule.write(&mut out);
         for (i, (jp, en)) in rows.iter().enumerate() {
             let fields = self.readings.entry(jp.clone()).or_insert_with(|| {
                 let words = reader.words(jp);
@@ -421,16 +428,45 @@ impl Bookmarks {
             current.rows.insert(0, row.clone());
         } else {
             current.rows.retain(|v| v.0 != row.0);
+            current.schedule.prune(reader, &current.rows);
         }
         current.save(root, reader)?;
         *self = current;
         Ok(add)
+    }
+    pub fn schedule() -> Result<crate::schedule::Schedule> {
+        Ok(Self::load(&folder()?)?.schedule)
+    }
+    fn rate_at(
+        root: &Path,
+        reader: &Reader,
+        word: &crate::reading::Word,
+        remembered: bool,
+    ) -> Result<crate::schedule::Schedule> {
+        let mut current = Self::load(root)?;
+        ensure!(
+            !current.rows.is_empty(),
+            "The bookmark collection has been removed"
+        );
+        current
+            .schedule
+            .rate(word, remembered, crate::schedule::now());
+        current.save(root, reader)?;
+        Ok(current.schedule)
+    }
+    pub fn rate(
+        reader: &Reader,
+        word: &crate::reading::Word,
+        remembered: bool,
+    ) -> Result<crate::schedule::Schedule> {
+        Self::rate_at(&folder()?, reader, word, remembered)
     }
     pub fn remove(jp: &str, reader: &Reader) -> Result<Vec<Row>> {
         let root = folder()?;
         let mut current = Self::load(&root)?;
         if current.contains(jp) {
             current.rows.retain(|r| r.0 != jp);
+            current.schedule.prune(reader, &current.rows);
             current.save(&root, reader)?;
         }
         Ok(current.rows)
@@ -1275,8 +1311,27 @@ mod tests {
         assert!(marks.toggle_at(&root, &a, &reader).unwrap());
         assert!(marks.toggle_at(&root, &b, &reader).unwrap());
         assert_eq!(scan(&root).unwrap()[0].rows, vec![b.clone(), a.clone()]);
+        let word = reader.words("駅").remove(0);
+        Bookmarks::rate_at(&root, &reader, &word, true).unwrap();
         marks = Bookmarks::load(&root).unwrap();
+        assert_eq!(
+            marks.schedule.status(&word, crate::schedule::now()),
+            "EXTRA PRACTICE"
+        );
+        assert_eq!(marks.rows, vec![b.clone(), a.clone()]);
+
+        let shared = ("駅で".into(), "at the station".into());
+        assert!(marks.toggle_at(&root, &shared, &reader).unwrap());
         assert!(!marks.toggle_at(&root, &a, &reader).unwrap());
+        assert_eq!(
+            marks.schedule.status(&word, crate::schedule::now()),
+            "EXTRA PRACTICE"
+        );
+        assert!(!marks.toggle_at(&root, &shared, &reader).unwrap());
+        assert_eq!(
+            marks.schedule.status(&word, crate::schedule::now()),
+            "NEW WORD"
+        );
         assert!(!marks.toggle_at(&root, &b, &reader).unwrap());
         assert!(scan(&root).unwrap().is_empty());
         marks.toggle_at(&root, &a, &reader).unwrap();

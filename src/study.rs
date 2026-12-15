@@ -80,6 +80,8 @@ fn shuffle<T>(items: &mut [T]) {
 }
 #[derive(Default)]
 struct Book {
+    schedule: Option<crate::schedule::Schedule>,
+    due: usize,
     lines: Vec<Phrase>,
     page: usize,
     practice: bool,
@@ -99,6 +101,12 @@ impl Book {
         }
     }
     fn restart(&mut self, retry: bool) {
+        self.build_deck(retry, false);
+    }
+    fn restart_cards(&mut self, retry: bool) {
+        self.build_deck(retry, true);
+    }
+    fn build_deck(&mut self, retry: bool, cards: bool) {
         let f = self.field();
         let mut seen = HashSet::new();
         self.deck = if retry {
@@ -114,12 +122,17 @@ impl Book {
                         && w[0]
                             .chars()
                             .any(|c| matches!(c,'ぁ'..='ヿ'|'一'..='鿿'|'々'))
-                        && seen.insert(w[0].clone())
+                        && seen.insert((&w[0], &w[1]))
                 })
                 .map(|(i, w)| (i, w.clone()))
                 .collect()
         };
         shuffle(&mut self.deck);
+        if cards && !retry {
+            if let Some(plan) = &self.schedule {
+                self.due = plan.order(&mut self.deck, crate::schedule::now());
+            }
+        }
         self.deck.truncate(15);
         self.pos = 0;
         self.missed.clear();
@@ -340,6 +353,9 @@ impl Study {
         self.load(r, &reversed, false);
         self.transcript = true;
         self.bookmarks = bookmarks;
+        if bookmarks && !self.sample {
+            self.load_schedule();
+        }
         self.book.page = self
             .links
             .iter()
@@ -711,6 +727,14 @@ impl Study {
             self.load(r, history, false)
         }
     }
+    fn load_schedule(&mut self) {
+        match crate::transcripts::Bookmarks::schedule() {
+            Ok(plan) => self.book.schedule = Some(plan),
+            Err(e) => unsafe {
+                crate::ui::error(&format!("Could not read flashcard progress. {e}"))
+            },
+        }
+    }
     fn card(&self) -> Option<&(usize, Word)> {
         self.book.deck.get(self.book.pos)
     }
@@ -745,6 +769,14 @@ impl Study {
                 false,
             );
         };
+        if b.schedule.is_some() {
+            let label = if b.due == 0 {
+                "All caught up".to_owned()
+            } else {
+                format!("{} to review", b.due)
+            };
+            c.text(&label, 277., 84., 13., GREEN, true, false);
+        }
         if let Some((_, w)) = self.card() {
             text(
                 &format!("Card {} of {}", b.pos + 1, b.deck.len()),
@@ -755,7 +787,18 @@ impl Study {
             );
             c.rounded(30., 127., 514., 260., 16., 0xffe0e7e2);
             c.rounded(30., 124., 514., 260., 16., 0xffffffff);
-            c.left("RECALL", 53., 151., 11., DIM, true);
+            let status = b
+                .schedule
+                .as_ref()
+                .map_or("RECALL", |p| p.status(w, crate::schedule::now()));
+            c.left(
+                status,
+                53.,
+                151.,
+                11.,
+                if b.schedule.is_some() { GREEN } else { DIM },
+                true,
+            );
             c.pill(53., 177., 468., 3., 0xffe7ece8);
             c.pill(
                 53.,
@@ -767,7 +810,7 @@ impl Study {
             text(
                 &w[0],
                 287.,
-                if self.revealed { 184. } else { 233. },
+                if self.revealed { 213. } else { 233. },
                 44.,
                 INK,
             );
@@ -776,7 +819,16 @@ impl Study {
                 text(&w[3], 287., 321., 22., CORAL);
                 button("Study again", 24., 166., BUTTON);
                 button("Read phrase", 204., 166., BUTTON);
-                button("Got it", 384., 166., GREEN);
+                let next = b
+                    .schedule
+                    .as_ref()
+                    .and_then(|plan| plan.next_interval(w, crate::schedule::now()));
+                let label = match next {
+                    None => "Got it".to_owned(),
+                    Some(1) => "Got it · 1 day".into(),
+                    Some(days) => format!("Got it · {days} days"),
+                };
+                button(&label, 384., 166., GREEN);
             } else {
                 text("Recall the reading and meaning", 287., 322., 17., DIM);
                 button("Show answer", 175., 224., GREEN);
@@ -792,6 +844,9 @@ impl Study {
                 32.,
                 GREEN,
             );
+            if b.schedule.is_some() {
+                text("Bookmark progress saved on this PC", 287., 284., 15., DIM);
+            }
             button("New deck", 24., 210., BUTTON);
             if !b.missed.is_empty() {
                 button("Retry missed", 310., 240., GREEN)
@@ -805,9 +860,9 @@ impl Study {
                 if b.deck.is_empty() {
                     self.load(r, &[], true)
                 } else if (24..234).contains(&x) {
-                    b.restart(false)
+                    b.restart_cards(false)
                 } else if (310..550).contains(&x) && !b.missed.is_empty() {
-                    b.restart(true)
+                    b.restart_cards(true)
                 }
             }
         } else if !self.revealed {
@@ -821,6 +876,29 @@ impl Study {
                 b.page = b.deck[b.pos].0;
                 self.cards_view = false
             } else if (24..190).contains(&x) || (384..550).contains(&x) {
+                if self.bookmarks && !self.sample && b.schedule.is_some() {
+                    let word = &b.deck[b.pos].1;
+                    let remembered = x >= 384;
+                    let was_due = b
+                        .schedule
+                        .as_ref()
+                        .is_some_and(|plan| plan.due(word, crate::schedule::now()));
+                    match crate::transcripts::Bookmarks::rate(r, word, remembered) {
+                        Ok(plan) => {
+                            if remembered && was_due {
+                                b.due = b.due.saturating_sub(1)
+                            }
+                            if !remembered && !was_due {
+                                b.due += 1
+                            }
+                            b.schedule = Some(plan);
+                        }
+                        Err(e) => {
+                            unsafe { crate::ui::error(&format!("Could not save progress. {e}")) }
+                            return;
+                        }
+                    }
+                }
                 if x < 190 {
                     b.missed.push(b.deck[b.pos].clone())
                 }
@@ -1036,7 +1114,7 @@ impl Study {
             if (248..365).contains(&x) {
                 if !self.cards_view {
                     self.book.kana = false;
-                    self.book.restart(false);
+                    self.book.restart_cards(false);
                     self.revealed = false
                 }
                 self.cards_view = true;
@@ -1077,6 +1155,9 @@ impl Study {
                         rows.reverse();
                         self.load(r, &rows, false);
                         self.bookmarks = true;
+                        if !self.sample {
+                            self.load_schedule();
+                        }
                         self.transcript = true;
                         self.book.page = page.min(self.book.lines.len() - 1);
                     }
@@ -1598,6 +1679,19 @@ mod tests {
                         .export(std::path::Path::new(&path).join(format!("{}.raw", name)))
                         .unwrap()
                 }
+            }
+            study.load(&r, &[("駅".into(), "station".into())], false);
+            study.transcript = true;
+            study.bookmarks = true;
+            study.revealed = true;
+            study.book.schedule = Some(crate::schedule::Schedule::default());
+            study.book.restart_cards(false);
+            assert_eq!(study.book.due, 1);
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("review-plan.raw"))
+                    .unwrap();
             }
         }
     }
