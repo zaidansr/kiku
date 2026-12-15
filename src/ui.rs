@@ -270,6 +270,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     }
     use paint::Control;
     let mut recorder = crate::transcripts::Recorder::default();
+    let finish = |recorder: &mut crate::transcripts::Recorder| {
+        if let Err(e) = recorder.stop() {
+            error(&format!("Could not finish the transcript. {e}"));
+            false
+        } else {
+            true
+        }
+    };
     let mut library = crate::transcripts::Library::new()?;
     let mut menu = crate::menu::Menu::new()?;
     let mut hover = Control::None;
@@ -298,6 +306,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if let Err(e) = recorder.check() {
+            dirty = true;
+            error(&format!("Transcript recording stopped. {e}"));
+        }
         let id = live.id();
         for event in live.events.try_iter() {
             match event {
@@ -307,7 +319,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 }
                 Event::Error(n, s) if n == 0 || n == id => {
                     live.stop();
-                    recorder.stop();
+                    finish(&mut recorder);
                     menu.close();
                     error(&s);
                     dirty = true;
@@ -335,7 +347,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     if end && !shown.0.is_empty() {
                         if recorder.active() {
                             if let Err(e) = recorder.push(timing.due, &shown.0, &shown.1, &reader) {
-                                recorder.stop();
+                                finish(&mut recorder);
                                 error(&format!("Transcript recording stopped. {e}"));
                             }
                             dirty = true;
@@ -358,10 +370,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     changed |= review.is_none() && shown.1 != s;
                     shown.1 = s;
                 }
-                Event::English(n, source, s) if n == id => {
+                Event::English(n, source, s, due) if n == id => {
                     if recorder.active() {
-                        if let Err(e) = recorder.translate(&source, &s) {
-                            recorder.stop();
+                        if let Err(e) = recorder.translate(due, &s) {
+                            finish(&mut recorder);
                             dirty = true;
                             error(&format!("Transcript recording stopped. {e}"));
                         }
@@ -415,10 +427,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     notice = None;
                     if recorder.active() {
                         let n = recorder.count();
-                        recorder.stop();
+                        let saved = finish(&mut recorder);
                         notice = Some((
                             Instant::now(),
-                            if n == 0 {
+                            if !saved {
+                                "Save failed".into()
+                            } else if n == 0 {
                                 "No lines".into()
                             } else {
                                 format!("{n} saved")
@@ -502,7 +516,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         203 => action = Action::Transcripts,
                         202 => action = Action::Home,
                         mode @ (200 | 201) => {
-                            recorder.stop();
+                            finish(&mut recorder);
                             menu.close();
                             live.stop();
                             level = 0.;
@@ -542,7 +556,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 history_cache = None;
             }
             Action::Home | Action::Transcripts => {
-                recorder.stop();
+                finish(&mut recorder);
                 menu.close();
                 overlay = false;
                 if shortcut.take().is_some() {
@@ -736,7 +750,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             QS_ALLINPUT,
         );
     }
-    recorder.stop();
+    finish(&mut recorder);
     live.stop();
     if shortcut.is_some() {
         UnregisterHotKey(bar, 1);

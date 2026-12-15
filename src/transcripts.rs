@@ -90,35 +90,60 @@ fn elapsed(ms: u64) -> String {
 fn serialize(title: &str, entries: &[Entry]) -> String {
     let mut out=format!("Kiku transcript\nSession\t{}\nSaved locally on this PC. Captions may contain recognition or translation errors.\n",title);
     for e in entries {
-        out.push_str(&format!(
-            "\n[{}]\nJapanese\t{}\nHiragana\t{}\nRomaji\t{}\nWord meanings\t{}\nEnglish\t{}\n",
-            elapsed(e.at),
-            clean(&e.jp),
-            clean(&e.hira),
-            clean(&e.romaji),
-            clean(&e.gloss),
-            clean(&e.en)
-        ));
+        append_entry(&mut out, e);
     }
     out
 }
-fn parse(text: &str) -> Result<(String, Vec<Row>)> {
+fn append_entry(out: &mut String, e: &Entry) {
+    out.push_str(&format!(
+        "\n[{}]\nJapanese\t{}\nHiragana\t{}\nRomaji\t{}\nWord meanings\t{}\nEnglish\t{}\n",
+        elapsed(e.at),
+        clean(&e.jp),
+        clean(&e.hira),
+        clean(&e.romaji),
+        clean(&e.gloss),
+        clean(&e.en)
+    ));
+}
+fn parse(bytes: &[u8]) -> Result<(String, Vec<Row>)> {
+    // Only decode complete records. An interrupted write can split a UTF-8 character.
+    let end = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .context("Missing transcript header")?;
+    let text = std::str::from_utf8(&bytes[..=end])?;
     ensure!(
         text.starts_with("Kiku transcript\n"),
         "This file is not a Kiku transcript"
     );
     let mut title = String::new();
-    let mut rows = vec![];
-    for line in text.lines() {
+    let mut rows: Vec<Row> = vec![];
+    let mut pending = None;
+    // A row is complete only after its newline-terminated English field.
+    for line in text
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+    {
+        let line = line.trim_end_matches(['\n', '\r']);
         if let Some(v) = line.strip_prefix("Session\t") {
             title = v.to_owned()
         }
         if let Some(v) = line.strip_prefix("Japanese\t") {
-            rows.push((v.to_owned(), String::new()))
+            pending = Some(v.to_owned())
         }
         if let Some(v) = line.strip_prefix("English\t") {
-            if let Some(row) = rows.last_mut() {
-                row.1 = v.to_owned()
+            if let Some(jp) = pending.take() {
+                rows.push((jp, v.to_owned()));
+            }
+        }
+        if let Some((index, en)) = line
+            .strip_prefix("English update\t")
+            .and_then(|v| v.split_once('\t'))
+        {
+            if let Ok(i) = index.parse::<usize>() {
+                if let Some(row) = rows.get_mut(i) {
+                    row.1 = en.to_owned();
+                }
             }
         }
     }
@@ -153,12 +178,64 @@ fn atomic_write(path: &Path, text: &str) -> Result<()> {
     }
     result
 }
+enum Update {
+    Caption(Entry),
+    English(usize, String),
+}
+
+struct Writer {
+    tx: std::sync::mpsc::Sender<Update>,
+    thread: std::thread::JoinHandle<Result<()>>,
+}
+
+// Append complete records while listening. A late translation references its
+// original row. On normal close, fold corrections into the portable text file.
+fn write_session(
+    path: PathBuf,
+    title: String,
+    rx: std::sync::mpsc::Receiver<Update>,
+) -> Result<()> {
+    let mut file = OpenOptions::new().append(true).open(&path)?;
+    let mut entries = Vec::<Entry>::new();
+    let mut corrected = false;
+    while let Ok(first) = rx.recv() {
+        let mut batch = String::new();
+        for update in std::iter::once(first).chain(rx.try_iter().take(127)) {
+            match update {
+                Update::Caption(entry) => {
+                    append_entry(&mut batch, &entry);
+                    entries.push(entry);
+                }
+                Update::English(index, en) => {
+                    let row = entries.get_mut(index).context("Unknown transcript line")?;
+                    if row.en != en {
+                        batch.push_str(&format!("English update\t{index}\t{}\n", clean(&en)));
+                        row.en = en;
+                        corrected = true;
+                    }
+                }
+            }
+        }
+        if !batch.is_empty() {
+            file.write_all(batch.as_bytes())?;
+            file.sync_data()?;
+        }
+    }
+    drop(file);
+    if entries.is_empty() {
+        fs::remove_file(path)?;
+    } else if corrected {
+        atomic_write(&path, &serialize(&title, &entries))?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Recorder {
-    path: Option<PathBuf>,
     started: Option<Instant>,
-    title: String,
-    entries: Vec<Entry>,
+    writer: Option<Writer>,
+    // A repeated sentence can have more than one pending translation.
+    indices: std::collections::HashMap<Instant, usize>,
 }
 impl Recorder {
     fn start_at(&mut self, root: &Path) -> Result<()> {
@@ -170,9 +247,16 @@ impl Recorder {
             title.replace("  ", "_").replace(' ', "")
         ));
         atomic_write(&path, &serialize(&title, &[]))?;
-        self.path = Some(path);
-        self.title = title;
-        self.entries.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = path.clone();
+        let thread = std::thread::Builder::new()
+            .name("Kiku transcript".into())
+            .spawn(move || write_session(target, title, rx))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            })?;
+        self.writer = Some(Writer { tx, thread });
+        self.indices.clear();
         self.started = Some(Instant::now());
         Ok(())
     }
@@ -182,25 +266,42 @@ impl Recorder {
         }
         self.start_at(&folder()?)
     }
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Result<()> {
         self.started = None;
-        if let Some(path) = self.path.take() {
-            if self.entries.is_empty() {
-                let _ = fs::remove_file(path);
-            }
+        if let Some(Writer { tx, thread }) = self.writer.take() {
+            drop(tx);
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Transcript writer exited unexpectedly"))??;
         }
+        Ok(())
+    }
+    pub fn check(&mut self) -> Result<()> {
+        if self.writer.as_ref().is_some_and(|w| w.thread.is_finished()) {
+            self.stop()?;
+        }
+        Ok(())
     }
     pub fn active(&self) -> bool {
         self.started.is_some()
     }
     pub fn count(&self) -> usize {
-        self.entries.len()
+        self.indices.len()
+    }
+    fn send(&mut self, update: Update) -> Result<()> {
+        if let Some(w) = &self.writer {
+            if w.tx.send(update).is_err() {
+                self.stop()?;
+                anyhow::bail!("Transcript writer is unavailable");
+            }
+        }
+        Ok(())
     }
     pub fn push(&mut self, due: Instant, jp: &str, en: &str, reader: &Reader) -> Result<()> {
         let Some(start) = self.started else {
             return Ok(());
         };
-        if due < start || jp.trim().is_empty() {
+        if due < start || jp.trim().is_empty() || self.indices.contains_key(&due) {
             return Ok(());
         }
         let words = reader.words(jp);
@@ -211,38 +312,29 @@ impl Recorder {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        self.entries.push(Entry {
+        self.send(Update::Caption(Entry {
             at: due.duration_since(start).as_millis() as u64,
             jp: jp.into(),
             en: en.into(),
             hira: line(1),
             romaji: line(2),
             gloss: line(3),
-        });
-        if let Err(error) = self.flush() {
-            self.entries.pop();
-            return Err(error);
-        }
+        }))?;
+        self.indices.insert(due, self.count());
         Ok(())
     }
-    pub fn translate(&mut self, jp: &str, en: &str) -> Result<()> {
-        if !self.active() || en.trim().is_empty() {
-            return Ok(());
-        }
-        if let Some(i) = self.entries.iter().rposition(|e| e.jp == jp) {
-            let old = std::mem::replace(&mut self.entries[i].en, en.into());
-            if let Err(e) = self.flush() {
-                self.entries[i].en = old;
-                return Err(e);
+    pub fn translate(&mut self, due: Instant, en: &str) -> Result<()> {
+        if self.active() && !en.trim().is_empty() {
+            if let Some(&index) = self.indices.get(&due) {
+                self.send(Update::English(index, en.to_owned()))?;
             }
         }
         Ok(())
     }
-    fn flush(&self) -> Result<()> {
-        if let Some(path) = &self.path {
-            atomic_write(path, &serialize(&self.title, &self.entries))?
-        }
-        Ok(())
+}
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }
 struct Session {
@@ -264,7 +356,7 @@ fn scan(root: &Path) -> Result<Vec<Session>> {
         if metadata.len() > 30_000_000 {
             continue;
         }
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(text) = fs::read(&path) {
             if let Ok((title, rows)) = parse(&text) {
                 sessions.push(Session { path, title, rows })
             }
@@ -667,18 +759,17 @@ mod tests {
         let r = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
         let mut recorder = Recorder::default();
         recorder.start_at(&root).unwrap();
-        recorder.stop();
+        recorder.stop().unwrap();
         assert!(scan(&root).unwrap().is_empty());
         let prior = Instant::now();
         recorder.start_at(&root).unwrap();
         assert!(recorder.active());
         recorder.push(prior, "海", "sea", &r).unwrap();
         assert_eq!(recorder.count(), 0);
-        recorder.push(Instant::now(), "海がきれい", "", &r).unwrap();
-        recorder
-            .translate("海がきれい", "The sea is beautiful.")
-            .unwrap();
-        recorder.stop();
+        let due = Instant::now();
+        recorder.push(due, "海がきれい", "", &r).unwrap();
+        recorder.translate(due, "The sea is beautiful.").unwrap();
+        recorder.stop().unwrap();
         recorder.push(Instant::now(), "日本", "Japan", &r).unwrap();
         assert_eq!(recorder.count(), 1);
         let sessions = scan(&root).unwrap();
@@ -693,6 +784,104 @@ mod tests {
         assert!(contents.contains("[00:00:"));
         fs::remove_file(&sessions[0].path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    #[ignore = "Measures disk throughput on the current machine"]
+    fn transcript_throughput() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-throughput-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let r = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+        let mut recorder = Recorder::default();
+        let mut latencies = vec![];
+        recorder.start_at(&root).unwrap();
+        let start = Instant::now();
+        for i in 0..300 {
+            let t = Instant::now();
+            recorder.push(t, "電車に乗ろう", "", &r).unwrap();
+            recorder
+                .translate(t, &format!("Let's take the train. {i}"))
+                .unwrap();
+            latencies.push(t.elapsed().as_micros());
+        }
+        let queued = start.elapsed();
+        recorder.stop().unwrap();
+        let total = start.elapsed();
+        latencies.sort_unstable();
+        println!("300 caption pairs: dispatch={queued:?}, total={total:?}, median={}us, p95={}us, max={}us",latencies[150],latencies[285],latencies[299]);
+        let sessions = scan(&root).unwrap();
+        assert_eq!(sessions[0].rows.len(), 300);
+        for (i, row) in sessions[0].rows.iter().enumerate() {
+            assert_eq!(row.1, format!("Let's take the train. {i}"));
+        }
+        fs::remove_file(&sessions[0].path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn interrupted_corrections_and_partial_line() {
+        let text="Kiku transcript\nSession\tTest\nJapanese\t駅\nEnglish\t\nJapanese\t駅\nEnglish\tstation\nEnglish update\t0\tthe station\nJapanese\t海\nEnglish\tpartial";
+        let mut broken = text.as_bytes().to_vec();
+        broken.extend([0xe3, 0x81]);
+        let (_, rows) = parse(&broken).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("駅".into(), "the station".into()),
+                ("駅".into(), "station".into())
+            ]
+        );
+    }
+    #[test]
+    fn repeated_sentences_with_delayed_english() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-delay-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+        let mut rec = Recorder::default();
+        rec.start_at(&root).unwrap();
+        let due = Instant::now();
+        let stamp = |i| due + std::time::Duration::from_millis(i);
+        for i in 0..1000 {
+            rec.push(stamp(i), "駅", "", &reader).unwrap();
+        }
+        for i in (0..1000).rev() {
+            rec.translate(stamp(i), &format!("Station {i}")).unwrap();
+        }
+        rec.stop().unwrap();
+        let sessions = scan(&root).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].rows.len(), 1000);
+        for (i, row) in sessions[0].rows.iter().enumerate() {
+            assert_eq!(row.1, format!("Station {i}"));
+        }
+        assert!(!fs::read_to_string(&sessions[0].path)
+            .unwrap()
+            .contains("English update\t"));
+        fs::remove_file(&sessions[0].path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn writer_failures_reach_stop() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            drop(rx);
+            anyhow::bail!("Disk error")
+        });
+        let mut rec = Recorder {
+            writer: Some(Writer { tx, thread }),
+            started: Some(Instant::now()),
+            indices: Default::default(),
+        };
+        assert!(rec.stop().unwrap_err().to_string().contains("Disk error"));
+        assert!(!rec.active());
     }
     #[test]
     fn library_render() {

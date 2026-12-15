@@ -16,7 +16,7 @@ pub enum Event {
     Error(usize, String),
     Level(usize, f32),
     Caption(usize, String, bool, Option<String>, Timing),
-    English(usize, String, String),
+    English(usize, String, String, Instant),
     Preview(usize, String, String),
     TranslationUnavailable(usize),
 }
@@ -130,7 +130,8 @@ impl Live {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
                 PostMessageW(bar as _, WM_NULL, 0, 0);
             };
-            let (translate, requests) = std::sync::mpsc::sync_channel::<(usize, String, bool)>(6);
+            let (translate, requests) =
+                std::sync::mpsc::sync_channel::<(usize, String, bool, Instant)>(6);
             let dir = path.clone();
             let results = send.clone();
             let session = active.clone();
@@ -138,7 +139,7 @@ impl Live {
             thread::spawn(move || {
                 let mut worker = crate::translate::Translator::open(&dir).ok();
                 let mut prepared = VecDeque::<(usize, String, String)>::new();
-                for (seq, (id, line, final_line)) in requests.into_iter().enumerate() {
+                for (seq, (id, line, final_line, due)) in requests.into_iter().enumerate() {
                     if !enabled.load(Relaxed) || session.load(Relaxed) != id {
                         continue;
                     }
@@ -169,7 +170,7 @@ impl Live {
                                 }
                             }
                             Ok(en) if !en.is_empty() => {
-                                let _ = results.send(Event::English(id, line, en));
+                                let _ = results.send(Event::English(id, line, en, due));
                                 unsafe {
                                     windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
                                         bar as _, 0, 0, 0,
@@ -285,7 +286,7 @@ impl Live {
                             wake();
                         }
                         if let Some(text) = request {
-                            let _ = translate.try_send((id, text, end));
+                            let _ = translate.try_send((id, text, end, due));
                         }
                     }
                     Err(e) => {

@@ -369,7 +369,7 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
                         history.last_mut().unwrap().1 = en;
                         "preview"
                     }
-                    Event::English(id, jp, en) if id == round => {
+                    Event::English(id, jp, en, _) if id == round => {
                         let row = history.iter_mut().rev().find(|r| r.0 == jp).unwrap();
                         row.1 = en;
                         completed += 1;
