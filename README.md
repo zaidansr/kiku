@@ -2,6 +2,13 @@
 
 Learn Japanese while watching the shows you enjoy.
 
+Try the free lessons in your browser on a phone or computer.
+
+- [Read](https://zaidansr.github.io/kiku/#read) walks you through six everyday phrases. Tap a word for its reading, meaning, and a short explanation. Your browser remembers which phrases you finish.
+- [Practice](https://zaidansr.github.io/kiku/#practice) quizzes you on English meanings or hiragana. Check a phrase mid-quiz, then return to your question. Retry missed words at the end of the round.
+
+These exercises use the six sample phrases. Your Windows caption history stays on your computer.
+
 Kiku adds a small floating caption window to your Windows desktop. It listens to the sound playing on your computer and helps you connect Japanese words with their pronunciation and English meaning.
 
 **Kiku is in beta.** Captions, translations, and word colors can be wrong. Music, fast speech, names, and overlapping voices can confuse it. It is still being improved.
