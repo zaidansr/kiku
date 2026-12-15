@@ -64,7 +64,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.4).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.5).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP and choose **Extract All**.
