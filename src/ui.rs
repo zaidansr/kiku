@@ -220,6 +220,45 @@ unsafe fn area(hwnd: HWND) -> RECT {
     mi.rcWork
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineState {
+    Cold,
+    Loading,
+    Ready,
+    Failed,
+}
+impl EngineState {
+    fn prepare(&mut self, live: &mut Live, create: impl FnOnce() -> Live) -> bool {
+        if matches!(self, Self::Loading | Self::Ready) {
+            return false;
+        }
+        let enabled = live.translate();
+        *live = create();
+        if !enabled {
+            live.flip();
+        }
+        *self = Self::Loading;
+        true
+    }
+}
+#[test]
+fn prepare_once_until_initialization_fails() {
+    let mut engine = Live::idle();
+    engine.flip();
+    let mut state = EngineState::Cold;
+    assert_eq!(engine.id(), 0);
+    assert!(engine.events.try_recv().is_err());
+    assert!(state.prepare(&mut engine, Live::idle));
+    assert_eq!(state, EngineState::Loading);
+    assert!(!engine.translate());
+    assert!(!state.prepare(&mut engine, || panic!("already initializing")));
+    state = EngineState::Failed;
+    assert!(state.prepare(&mut engine, Live::idle));
+    assert!(!engine.translate());
+    assert_eq!(engine.id(), 0);
+    state = EngineState::Ready;
+    assert!(!state.prepare(&mut engine, || panic!("warm relaunch")));
+}
 pub unsafe fn run(dir: PathBuf) -> Result<()> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     paint::init();
@@ -300,8 +339,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         0,
         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    let mut live = Live::new(dir, bar as usize);
-    let mut ready = false;
+    let mut live = Live::idle();
+    let mut engine = EngineState::Cold;
     let mut hide = false;
     let mut level = 0.;
     let mut size = 23f32;
@@ -318,7 +357,6 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut history_cache = None;
     let mut current_cache = paint::LiveCaption::default();
     let mut review: Option<Row> = None;
-    paint::LiveCaption::warm(&reader);
     let mut shown = if report_layout {
         (
             "あんたたち何してるの?".to_owned(),
@@ -399,14 +437,19 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         for event in live.events.try_iter() {
             match event {
                 Event::Ready => {
-                    ready = true;
+                    engine = EngineState::Ready;
                     dirty = true;
                 }
                 Event::Error(n, s) if n == 0 || n == id => {
                     live.stop();
                     finish(&mut recorder);
                     menu.close();
-                    error(&s);
+                    if n == 0 {
+                        engine = EngineState::Failed;
+                    }
+                    if overlay {
+                        error(&s);
+                    }
                     dirty = true;
                 }
                 Event::Level(n, v) if n == id => {
@@ -538,7 +581,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 menu.close()
             }
             match hit {
-                Control::Listen | Control::Record if ready => {
+                Control::Listen if engine == EngineState::Failed => {
+                    engine.prepare(&mut live, || Live::new(dir.clone(), bar as usize));
+                }
+                Control::Listen | Control::Record if engine == EngineState::Ready => {
                     notice = None;
                     if recorder.active() {
                         let n = recorder.count();
@@ -691,6 +737,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         match action {
             Action::Quit => break 'outer,
             Action::Launch => {
+                if engine.prepare(&mut live, || Live::new(dir.clone(), bar as usize)) {
+                    paint::LiveCaption::warm(&reader);
+                }
                 if let Err(e) = bookmarks.refresh() {
                     error(&format!("Could not load bookmarks. {e}"))
                 }
@@ -776,7 +825,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         }
         let overlay_redrawn = (dirty && !bar_hidden) || changed || moved;
         if dirty && !bar_hidden {
-            let state = if !ready {
+            let state = if engine == EngineState::Failed {
+                "Load failed"
+            } else if engine == EngineState::Loading {
                 "Warming up…"
             } else if let Some((_, label)) = &notice {
                 label.as_str()
@@ -920,7 +971,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             0,
             if live.id() != 0 {
                 12
-            } else if last.is_some() || notice.is_some() || !ready {
+            } else if last.is_some() || notice.is_some() || engine == EngineState::Loading {
                 50
             } else {
                 500

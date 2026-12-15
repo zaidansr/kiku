@@ -112,19 +112,30 @@ impl Live {
             }
         }
     }
-    pub fn new(path: PathBuf, bar: usize) -> Self {
+    fn channels() -> (Self, Receiver<Job>) {
         let (send, events) = channel();
         let (jobs, rx) = channel::<Job>();
         let active = Arc::new(AtomicUsize::new(0));
         let english = Arc::new(AtomicBool::new(true));
         let state = Self {
-            active: active.clone(),
+            active,
             generation: 0,
-            english: english.clone(),
+            english,
             jobs,
-            send: send.clone(),
+            send,
             events,
         };
+        (state, rx)
+    }
+    // Study-only sessions need neither a speech model nor a translator process.
+    pub fn idle() -> Self {
+        Self::channels().0
+    }
+    pub fn new(path: PathBuf, bar: usize) -> Self {
+        let (state, rx) = Self::channels();
+        let active = state.active.clone();
+        let english = state.english.clone();
+        let send = state.send.clone();
         thread::spawn(move || {
             let wake = || unsafe {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
@@ -195,6 +206,7 @@ impl Live {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = send.send(Event::Error(0, e.to_string()));
+                    wake();
                     return;
                 }
             };

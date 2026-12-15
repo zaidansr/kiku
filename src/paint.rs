@@ -507,7 +507,8 @@ pub unsafe fn player_bar(
     c.brand(12., 10., 34., if live { level } else { 0. });
     c.left("Kiku", 56., 18., 16., INK, true);
     let loading = state.starts_with("Warming");
-    let status_color = if state == "Audio on" || state == "Audio ready" {
+    let failed = state == "Load failed";
+    let status_color = if failed || state == "Audio on" || state == "Audio ready" {
         CORAL
     } else if live {
         GREEN
@@ -529,7 +530,7 @@ pub unsafe fn player_bar(
             INK
         },
     );
-    if !loading {
+    if !loading && !failed {
         if live {
             c.rounded(159., 22., 10., 10., 2., 0xffffffff)
         } else {
@@ -539,12 +540,14 @@ pub unsafe fn player_bar(
     c.text(
         if loading {
             "Loading"
+        } else if failed {
+            "Retry"
         } else if live {
             "Stop"
         } else {
             "Listen"
         },
-        if loading { 185. } else { 194. },
+        if loading || failed { 185. } else { 194. },
         27.,
         14.,
         if loading { 0xff57666b } else { 0xffffffff },
@@ -552,7 +555,13 @@ pub unsafe fn player_bar(
         false,
     );
     let saving = recording.is_some();
-    let color = if saving { 0xffffffff } else { CORAL };
+    let color = if saving {
+        0xffffffff
+    } else if loading || failed {
+        0xff829391
+    } else {
+        CORAL
+    };
     c.rounded(
         229.,
         9.,
@@ -565,6 +574,8 @@ pub unsafe fn player_bar(
             } else {
                 CORAL
             }
+        } else if loading || failed {
+            0xffe7eae7
         } else if hover == Control::Record {
             0xffffd3cd
         } else {
@@ -589,7 +600,11 @@ pub unsafe fn player_bar(
             290.,
             27.,
             14.,
-            if loading { 0xff98635d } else { 0xffa62d25 },
+            if loading || failed {
+                0xff98635d
+            } else {
+                0xffa62d25
+            },
             true,
             false,
         );
@@ -651,9 +666,22 @@ fn toolbar_controls() {
     if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
         unsafe {
             init();
-            for (name, live, count) in [("idle", false, None), ("live", true, Some(13))] {
+            for (name, live, count) in [
+                ("idle", false, None),
+                ("live", true, Some(13)),
+                ("failed", false, None),
+                ("loading", false, None),
+            ] {
                 player_bar(
-                    if live { "Listening" } else { "Ready" },
+                    if name == "failed" {
+                        "Load failed"
+                    } else if name == "loading" {
+                        "Warming up…"
+                    } else if live {
+                        "Listening"
+                    } else {
+                        "Ready"
+                    },
                     live,
                     false,
                     0.5,

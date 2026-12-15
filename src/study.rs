@@ -1623,6 +1623,75 @@ mod tests {
         assert_eq!(bookmark_count(&reader, &rows[..1], &plan), Some(0));
     }
     #[test]
+    #[ignore = "Measures first Home render and engine initialization locally without audio capture"]
+    fn startup_probe() {
+        use crate::live::{Event, Live};
+        use std::time::{Duration, Instant};
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            size: u32,
+            faults: u32,
+            peak_ws: usize,
+            ws: usize,
+            other: [usize; 6],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(h: isize, info: *mut Counters, size: u32) -> i32;
+        }
+        fn mib() -> usize {
+            let mut c = Counters::default();
+            let size = std::mem::size_of::<Counters>() as u32;
+            assert_ne!(
+                unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) },
+                0
+            );
+            c.ws / (1024 * 1024)
+        }
+        let dir = std::env::var_os("KIKU_TEST_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"));
+        let profile = std::env::temp_dir().join(format!("kiku-probe-{}", std::process::id()));
+        std::fs::create_dir(&profile).unwrap();
+        std::env::set_var("LOCALAPPDATA", &profile);
+        let started = Instant::now();
+        unsafe {
+            paint::init();
+        }
+        let reader = Reader::open(&dir).unwrap();
+        let idle = Live::idle();
+        let mut study = unsafe { Study::new().unwrap() };
+        study.home_view = true;
+        study.ready_bookmarks = None;
+        let _frame = unsafe { study.draw() };
+        let home = started.elapsed();
+        assert_eq!(idle.id(), 0);
+        std::thread::sleep(Duration::from_millis(350));
+        let study_ws = mib();
+        assert!(idle.events.try_recv().is_err());
+        let launch = Instant::now();
+        let engine = Live::new(dir.clone(), 0);
+        unsafe {
+            paint::LiveCaption::warm(&reader);
+        }
+        match engine.events.recv_timeout(Duration::from_secs(45)).unwrap() {
+            Event::Ready => {}
+            Event::Error(_, err) => panic!("{err}"),
+            _ => panic!("Unexpected startup event"),
+        }
+        let ready = launch.elapsed();
+        assert_eq!(engine.id(), 0);
+        std::thread::sleep(Duration::from_millis(350));
+        println!(
+            "KIKU_PROBE home={home:?} study_ws={study_ws}MiB ready={ready:?} engine_ws={}MiB",
+            mib()
+        );
+        drop(engine);
+        std::fs::remove_dir(&profile).unwrap();
+    }
+    #[test]
     fn practice_round() {
         let mut b = Book {
             lines: samples(),
