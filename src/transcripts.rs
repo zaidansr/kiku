@@ -558,6 +558,149 @@ fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
     }
     index
 }
+// Use the saved readings so exporting a full episode doesn't require tokenizing it again.
+fn phrase_cards(bytes: &[u8]) -> Result<String> {
+    let (_, rows) = parse(bytes)?;
+    let mut output = String::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = rows.iter();
+    let mut reading = ["", "", ""];
+    let mut pending = false;
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        let Some((field, value)) = line.split_once('\t') else {
+            continue;
+        };
+        match field {
+            "Japanese" => {
+                reading = ["", "", ""];
+                pending = true;
+            }
+            "Hiragana" => reading[0] = value,
+            "Romaji" => reading[1] = value,
+            "Word meanings" => reading[2] = value,
+            "English" if pending => {
+                pending = false;
+                let Some((jp, en)) = rows.next() else {
+                    break;
+                };
+                let front = clean(jp.trim());
+                if front.is_empty() || seen.contains(&front) {
+                    continue;
+                }
+                if !en.trim().is_empty() {
+                    reading[2] = en;
+                }
+                let back = reading
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                if back.is_empty() {
+                    continue;
+                }
+                for (field, separator) in [(&front, '\t'), (&back, '\n')] {
+                    // Keep formula-like text inert if opened in a spreadsheet.
+                    if field.starts_with(['=', '+', '-', '@', '#']) {
+                        output.push('\'');
+                    }
+                    if field.contains('"') {
+                        output.push('"');
+                        output.push_str(&clean(field).replace('"', "\"\""));
+                        output.push('"');
+                    } else {
+                        output.push_str(&clean(field));
+                    }
+                    output.push(separator);
+                }
+                seen.insert(front);
+            }
+            _ => {}
+        }
+    }
+    ensure!(!output.is_empty(), "No complete phrases to export yet.");
+    Ok(output)
+}
+
+unsafe fn choose_export(hwnd: HWND) -> Result<Option<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut name = wide(&format!("Kiku cards {}.tsv", local_name()));
+    name.resize(32768, 0);
+    let filter = wide("Tab-separated flashcards (*.tsv)\0*.tsv\0");
+    let ext = wide("tsv");
+    let title = wide("Save all phrases as flashcards");
+    let mut dlg: OPENFILENAMEW = zeroed();
+    dlg.lStructSize = std::mem::size_of_val(&dlg) as u32;
+    dlg.hwndOwner = hwnd;
+    dlg.lpstrFile = name.as_mut_ptr();
+    dlg.nMaxFile = name.len() as u32;
+    dlg.lpstrFilter = filter.as_ptr();
+    dlg.nFilterIndex = 1;
+    dlg.lpstrTitle = title.as_ptr();
+    dlg.lpstrDefExt = ext.as_ptr();
+    dlg.Flags =
+        OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_EXPLORER | OFN_HIDEREADONLY;
+    if GetSaveFileNameW(&mut dlg) == 0 {
+        let code = CommDlgExtendedError();
+        ensure!(code == 0, "Could not open Save As ({code}).");
+        return Ok(None);
+    }
+    let end = name
+        .iter()
+        .position(|&c| c == 0)
+        .context("Invalid file name")?;
+    Ok(Some(std::ffi::OsString::from_wide(&name[..end]).into()))
+}
+
+fn save_cards(path: &Path, contents: &str) -> Result<()> {
+    ensure!(
+        path.extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("tsv")),
+        "Choose a file ending in .tsv"
+    );
+    let temp = path.with_file_name(format!(
+        ".kiku-{}-{}.tmp",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result.context("Could not save flashcards")
+}
+
+unsafe fn export_cards(hwnd: HWND, source: &Path) -> Result<()> {
+    let Some(path) = choose_export(hwnd)? else {
+        return Ok(());
+    };
+    let cards = phrase_cards(
+        &fs::read(source).context("Could not read this session. Refresh and try again.")?,
+    )?;
+    save_cards(&path, &cards)?;
+    let count = cards.lines().count();
+    let unit = if count == 1 { "phrase" } else { "phrases" };
+    let message = format!("Saved {count} {unit}.\n\nTo study in Anki, import the file as Basic cards with Tab as the separator. Use column 1 for Front and column 2 for Back.");
+    MessageBoxW(
+        hwnd,
+        wide(&message).as_ptr(),
+        wide("Flashcards saved").as_ptr(),
+        MB_OK | MB_ICONINFORMATION,
+    );
+    Ok(())
+}
+
 struct Session {
     search: Vec<String>,
     path: PathBuf,
@@ -599,6 +742,9 @@ thread_local! {
  static INPUT:std::cell::RefCell<Vec<u16>>=const{std::cell::RefCell::new(Vec::new())};
 
 }
+fn export_hit((x, y): (i32, i32)) -> bool {
+    (389..576).contains(&x) && (12..50).contains(&y)
+}
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let x = l as i16 as i32;
     let y = (l >> 16) as i16 as i32;
@@ -624,7 +770,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             0
         }
         WM_LBUTTONDOWN => {
-            if y < 64 && x > 105 && x < 555 {
+            if y < 64 && x > 105 && x < 590 && !export_hit((x, y)) {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else {
                 HIT.set(Some((x, y)))
@@ -887,6 +1033,11 @@ impl Library {
                 ShowWindow(self.hwnd, SW_HIDE);
                 return Some(rows);
             }
+            if !session.rows.is_empty() && hit.is_some_and(export_hit) {
+                if let Err(err) = export_cards(self.hwnd, &session.path) {
+                    crate::ui::error(&format!("Could not export flashcards. {err:#}"));
+                }
+            }
             if view {
                 if ShellExecuteW(
                     self.hwnd,
@@ -935,6 +1086,18 @@ impl Library {
         c.background(PAPER);
         c.left("‹ Home", 25., 31., 15., INK, true);
         c.left("Kiku", 115., 31., 20., INK, true);
+        if self.selected_session().is_some_and(|s| !s.rows.is_empty()) {
+            button(
+                &c,
+                "Export flashcards",
+                389.,
+                12.,
+                187.,
+                38.,
+                0xffe4efea,
+                TEAL,
+            );
+        }
         c.text("×", 615., 31., 22., INK, false, false);
         c.rounded(24., 61., 602., 1., 0.5, LINE);
         c.left("Transcripts", 24., 94., 29., INK, true);
@@ -1361,6 +1524,35 @@ mod tests {
         assert!(!index[0].contains("oldtext"));
         assert_eq!(normalize("NOrō"), "noro");
     }
+    #[test]
+    fn flashcard_export_roundtrip() {
+        let bytes = "Kiku transcript\nSession\tBookmarks\nJapanese\t駅\nHiragana\tえき\nRomaji\teki\nEnglish\tOld\nJapanese\t海\nWord meanings\tsea\nEnglish\t\nJapanese\t駅\nEnglish\tDuplicate\nEnglish update\t0\tTrain\tstation\nJapanese\t@駅\nEnglish\t=1+1\nJapanese\tIncomplete\nEnglish\tPartial".as_bytes();
+        let cards = phrase_cards(bytes).unwrap();
+        assert_eq!(
+            cards,
+            "駅\tえき  ·  eki  ·  Train station\n海\tsea\n'@駅\t'=1+1\n"
+        );
+        assert_eq!(
+            phrase_cards("Kiku transcript\nJapanese\t海\nEnglish\t\"sea\"\n".as_bytes()).unwrap(),
+            "海\t\"\"\"sea\"\"\"\n"
+        );
+        assert!(phrase_cards(b"Kiku transcript\n").is_err());
+        assert!(phrase_cards(b"Invalid\n").is_err());
+        let root = std::env::temp_dir().join(format!("kiku-cards-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join(BOOKMARKS);
+        fs::write(&source, bytes).unwrap();
+        assert!(save_cards(&source, &cards).is_err());
+        let out = root.join("旅行.TSV");
+        save_cards(&out, "prior").unwrap();
+        save_cards(&out, &cards).unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap(), cards);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        fs::remove_file(source).unwrap();
+        fs::remove_file(out).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn library_render() {
         unsafe {
