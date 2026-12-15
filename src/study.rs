@@ -229,6 +229,10 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             KEY.set(w);
             0
         }
+        WM_MOUSEMOVE => {
+            crate::ui::track_exit(h);
+            0
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
             if (y < 56 && x < 345 && HOME.get()) || y < 9 || x < 8 || x > 566 {
@@ -243,9 +247,47 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         _ => DefWindowProcW(h, m, w, l),
     }
 }
-fn hovering(x: f32, y: f32, w: f32, h: f32) -> bool {
-    let (px, py) = HOVER.get();
+// Register the active hover regions while drawing. A pixel move within a
+// region, or over a different app, does not change the rendered controls.
+type Region = (f32, f32, f32, f32);
+thread_local! {
+    static REGIONS:std::cell::RefCell<Vec<Region>>=const{std::cell::RefCell::new(Vec::new())};
+}
+fn inside((px, py): (i32, i32), (x, y, w, h): Region) -> bool {
     px as f32 >= x && py as f32 >= y && (px as f32) < x + w && (py as f32) < y + h
+}
+fn hovering(x: f32, y: f32, w: f32, h: f32) -> bool {
+    let rect = (x, y, w, h);
+    REGIONS.with_borrow_mut(|regions| regions.push(rect));
+    inside(HOVER.get(), rect)
+}
+fn move_hover(next: (i32, i32)) -> bool {
+    let prev = HOVER.replace(next);
+    prev != next
+        && REGIONS.with_borrow(|regions| {
+            regions
+                .iter()
+                .any(|&rect| inside(next, rect) != inside(prev, rect))
+        })
+}
+#[test]
+fn movement_only_repaints_on_control_boundaries() {
+    HOVER.set((-1, -1));
+    REGIONS.with_borrow_mut(|r| r.clear());
+    hovering(24., 234., 256., 116.);
+    hovering(294., 234., 256., 116.);
+    let mut paints = 0;
+    for (x, y) in (0..1000)
+        .map(|x| (x, 500))
+        .chain((24..280).map(|x| (x, 250)))
+        .chain((294..550).map(|x| (x, 250)))
+        .chain([(570, 260)])
+    {
+        if move_hover((x, y)) {
+            paints += 1;
+        }
+    }
+    assert_eq!(paints, 3);
 }
 pub struct Study {
     hwnd: HWND,
@@ -903,8 +945,12 @@ impl Study {
                 let mut rect = std::mem::zeroed();
                 GetCursorPos(&mut point);
                 GetWindowRect(self.hwnd, &mut rect);
-                let next = (point.x - rect.left, point.y - rect.top);
-                if HOVER.replace(next) != next {
+                let next = if WindowFromPoint(point) == self.hwnd {
+                    (point.x - rect.left, point.y - rect.top)
+                } else {
+                    (-1, -1)
+                };
+                if move_hover(next) {
                     self.draw().show(self.hwnd, rect.left, rect.top);
                 }
             }
@@ -1091,6 +1137,7 @@ impl Study {
     }
 
     unsafe fn draw(&self) -> Canvas {
+        REGIONS.with_borrow_mut(|regions| regions.clear());
         HOME.set(self.home_view);
         if self.home_view {
             if let Some(page) = self.tour {
@@ -1123,7 +1170,7 @@ impl Study {
             } else {
                 color
             };
-            let fill = if hovering(x, y, w, h) && color == BUTTON {
+            let fill = if color == BUTTON && hovering(x, y, w, h) {
                 0xffdce8e2
             } else {
                 fill

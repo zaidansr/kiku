@@ -19,6 +19,16 @@ use windows_sys::Win32::{
 };
 
 thread_local! {static PRESSED:Cell<paint::Control>=const{Cell::new(paint::Control::None)};static CLICK:Cell<i32>=const{Cell::new(-1)}; static DRAG:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+// Arrange a wake-up on exit so idle windows need no hover polling.
+pub unsafe fn track_exit(hwnd: HWND) {
+    let mut event = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    TrackMouseEvent(&mut event);
+}
 unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let x = l as i16 as i32;
     let y = (l >> 16) as i16 as i32;
@@ -32,6 +42,7 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             0
         }
         WM_MOUSEMOVE => {
+            track_exit(hwnd);
             if let Some((dx, dy)) = DRAG.get() {
                 let mut r = zeroed();
                 GetWindowRect(hwnd, &mut r);
@@ -715,7 +726,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             Action::None => {}
         }
         if !overlay {
-            MsgWaitForMultipleObjects(0, null(), 0, 80, QS_ALLINPUT);
+            MsgWaitForMultipleObjects(0, null(), 0, 1000, QS_ALLINPUT);
             continue;
         }
         if last.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
@@ -757,6 +768,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             dirty |= bookmark_state != next;
             bookmark_state = next;
         }
+        let overlay_redrawn = (dirty && !bar_hidden) || changed || moved;
         if dirty && !bar_hidden {
             let state = if !ready {
                 "Warming up…"
@@ -893,11 +905,20 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 }
             }
         }
+        if overlay_redrawn {
+            menu.raise_if_open();
+        }
         MsgWaitForMultipleObjects(
             0,
             null(),
             0,
-            if live.id() != 0 { 12 } else { 50 },
+            if live.id() != 0 {
+                12
+            } else if last.is_some() || notice.is_some() || !ready {
+                50
+            } else {
+                500
+            },
             QS_ALLINPUT,
         );
     }

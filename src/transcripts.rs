@@ -488,7 +488,7 @@ fn scan(root: &Path) -> Result<Vec<Session>> {
 thread_local! {
  static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};
  static KEY:Cell<u32>=const{Cell::new(0)};
- static HOVER:Cell<Option<(i32,i32)>>=const{Cell::new(None)};
+
 }
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let x = l as i16 as i32;
@@ -507,7 +507,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             0
         }
         WM_MOUSEMOVE => {
-            HOVER.set(Some((x, y)));
+            crate::ui::track_exit(h);
             0
         }
         WM_LBUTTONDOWN => {
@@ -527,7 +527,7 @@ pub struct Library {
     page: usize,
     selected: usize,
     error: String,
-    hover: Option<(i32, i32)>,
+    hover: Option<usize>,
 }
 impl Library {
     pub unsafe fn new() -> Result<Self> {
@@ -582,7 +582,15 @@ impl Library {
     fn pages(&self) -> usize {
         self.sessions.len().div_ceil(4).max(1)
     }
+    fn hovered_row(&self, x: i32, y: i32) -> Option<usize> {
+        if !(24..626).contains(&x) || !(126..446).contains(&y) || (y - 126) % 80 >= 72 {
+            return None;
+        }
+        let index = self.page * 4 + ((y - 126) / 80) as usize;
+        (index < self.sessions.len() && index != self.selected).then_some(index)
+    }
     pub unsafe fn open(&mut self, area: RECT) {
+        self.hover = None;
         self.page = 0;
         self.selected = 0;
         self.refresh();
@@ -599,13 +607,17 @@ impl Library {
             KEY.take();
             return None;
         }
-        let mut changed = false;
-        if let Some(point) = HOVER.take() {
-            if self.hover != Some(point) {
-                self.hover = Some(point);
-                changed = true
-            }
-        }
+        let mut cursor = zeroed();
+        let mut bounds = zeroed();
+        GetCursorPos(&mut cursor);
+        GetWindowRect(self.hwnd, &mut bounds);
+        let hover = if WindowFromPoint(cursor) == self.hwnd {
+            self.hovered_row(cursor.x - bounds.left, cursor.y - bounds.top)
+        } else {
+            None
+        };
+        let mut changed = self.hover != hover;
+        self.hover = hover;
         let key = KEY.replace(0);
         let hit = HIT.take();
         if key == 27 || hit.is_some_and(|(x, y)| y < 61 && (x < 105 || x > 590)) {
@@ -765,9 +777,7 @@ impl Library {
             for (i, s) in self.sessions.iter().skip(self.page * 4).take(4).enumerate() {
                 let y = 126. + 80. * i as f32;
                 let selected = self.page * 4 + i == self.selected;
-                let hovered = self.hover.is_some_and(|(x, hy)| {
-                    (24..626).contains(&x) && (y as i32..y as i32 + 72).contains(&hy)
-                });
+                let hovered = self.hover == Some(self.page * 4 + i);
                 c.rounded(
                     24.,
                     y,
@@ -1067,6 +1077,13 @@ mod tests {
                     .unwrap()
             }
             assert_eq!(lib.pages(), 1);
+            assert_eq!(lib.hovered_row(35, 135), None);
+            lib.selected = 1;
+            for x in 24..626 {
+                assert_eq!(lib.hovered_row(x, 160), Some(0));
+            }
+            assert_eq!(lib.hovered_row(50, 198), None);
+            assert_eq!(lib.hovered_row(660, 160), None);
         }
     }
 }

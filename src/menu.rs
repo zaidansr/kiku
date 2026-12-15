@@ -285,19 +285,23 @@ impl Menu {
             Some(id)
         }
     }
+    pub unsafe fn raise_if_open(&self) {
+        if IsWindowVisible(self.hwnd) != 0 {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
     pub unsafe fn poll(&mut self) -> Option<i32> {
         if IsWindowVisible(self.hwnd) == 0 {
             return None;
         }
-        SetWindowPos(
-            self.hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
         if DISMISS.replace(false) {
             self.close();
             return None;
