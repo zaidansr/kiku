@@ -22,12 +22,23 @@ The three-step introduction shows how to listen, follow the matching colors, and
 
 ## Choose how to study
 
-![Kiku Home with Launch bar, Flashcards, Revision, Transcripts and an audio switch](docs/kiku-home.png)
+The screenshots show the Beta 7 preview. The public Beta 6 download does not yet include bookmarks, transcript search, saved reading positions or flashcard export.
+
+![Kiku Home with Launch bar, Flashcards, Revision, Bookmarks, Transcripts and an audio switch](docs/kiku-home.png)
 
 - **Launch bar** opens the floating captions. Choose **Listen** to start. Click **Home** on the right to finish a transcript, stop listening and return to the main window.
 - **Flashcards** shows one word at a time. Reveal the answer and choose **Got it** or **Study again**. Retry missed cards, or switch to **Quiz** for multiple-choice questions.
 - **Revision** lets you revisit recent captions, switch to six sample phrases, or replay and delete your saved clips. Use the source switch at the top left to cycle through the available sets.
 - **Transcripts** lists the sessions you recorded. Choose one and select **Open for revision** to read it in order, make flashcards, or take a quiz. Choose **View text file** to open the timestamped text.
+
+### Try a short review in Beta 7
+
+1. When you hear a phrase you want to remember, click the **star** on the bar. Click it again to undo.
+2. Choose **Home → Bookmarks**. Rate each word with **Study again** or **Got it**. Kiku remembers which words need more practice.
+3. To find a line from a saved session, open **Transcripts** and search in Japanese, hiragana, romaji or English. Press **Enter** to open a match or **Esc** to clear the search.
+4. When reading a full session, use the arrow keys to move through long lines. Return to Home or Transcripts to save your place. Looking up a search result leaves your place unchanged.
+
+Prefer Anki? Select a transcript or Bookmarks and choose **Export flashcards**. Import the saved file as Basic cards with Tab as the separator. Use the first column for the front and the second for the back. The exported file stays on your computer even if you delete the session.
 
 ### Save a transcript while watching
 
