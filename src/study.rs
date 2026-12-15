@@ -2083,7 +2083,7 @@ mod tests {
         let study_ws = mib();
         assert!(idle.events.try_recv().is_err());
         let launch = Instant::now();
-        let engine = Live::new(dir.clone(), 0);
+        let engine = Live::new(dir.clone());
         unsafe {
             paint::LiveCaption::warm(&reader);
         }

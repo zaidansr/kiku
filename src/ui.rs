@@ -259,6 +259,25 @@ fn prepare_once_until_initialization_fails() {
     state = EngineState::Ready;
     assert!(!state.prepare(&mut engine, || panic!("warm relaunch")));
 }
+const CAPTION_TTL: Duration = Duration::from_secs(5);
+const NOTICE_TTL: Duration = Duration::from_secs(2);
+fn overlay_timeout(
+    now: Instant,
+    last: Option<Instant>,
+    notice: Option<Instant>,
+    recording: bool,
+) -> u32 {
+    // Writer failures don't publish live events. Check them periodically,
+    // and keep a bounded fallback for missed notifications.
+    let mut wait = if recording { 250 } else { 1000 };
+    for (start, ttl) in [(last, CAPTION_TTL), (notice, NOTICE_TTL)] {
+        if let Some(t) = start {
+            let left = ttl.saturating_sub(now.saturating_duration_since(t));
+            wait = wait.min(left.as_nanos().div_ceil(1_000_000) as u32);
+        }
+    }
+    wait
+}
 pub unsafe fn run(dir: PathBuf) -> Result<()> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     paint::init();
@@ -586,7 +605,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             }
             match hit {
                 Control::Listen if engine == EngineState::Failed => {
-                    engine.prepare(&mut live, || Live::new(dir.clone(), bar as usize));
+                    engine.prepare(&mut live, || Live::new(dir.clone()));
                 }
                 Control::Listen | Control::Record if engine == EngineState::Ready => {
                     notice = None;
@@ -741,7 +760,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         match action {
             Action::Quit => break 'outer,
             Action::Launch => {
-                if engine.prepare(&mut live, || Live::new(dir.clone(), bar as usize)) {
+                if engine.prepare(&mut live, || Live::new(dir.clone())) {
                     paint::LiveCaption::warm(&reader);
                 }
                 if let Err(e) = bookmarks.refresh() {
@@ -790,10 +809,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             Action::None => {}
         }
         if !overlay {
-            MsgWaitForMultipleObjects(0, null(), 0, 1000, QS_ALLINPUT);
+            live.wait_input(1000);
             continue;
         }
-        if last.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+        if last.is_some_and(|t| t.elapsed() >= CAPTION_TTL) {
             last = None;
             shown = Row::default();
             shown_id = None;
@@ -816,7 +835,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         }
         if notice
             .as_ref()
-            .is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(2))
+            .is_some_and(|(t, _)| t.elapsed() >= NOTICE_TTL)
         {
             notice = None;
             dirty = true
@@ -977,19 +996,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         if overlay_redrawn {
             menu.raise_if_open();
         }
-        MsgWaitForMultipleObjects(
-            0,
-            null(),
-            0,
-            if live.id() != 0 {
-                12
-            } else if last.is_some() || notice.is_some() || engine == EngineState::Loading {
-                50
-            } else {
-                500
-            },
-            QS_ALLINPUT,
-        );
+        if !changed {
+            live.wait_input(overlay_timeout(
+                Instant::now(),
+                last,
+                notice.as_ref().map(|(t, _)| *t),
+                recorder.active(),
+            ));
+        }
     }
     finish(&mut recorder);
     live.stop();
@@ -1000,6 +1014,26 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     DestroyWindow(sub);
     DestroyWindow(bar);
     Ok(())
+}
+
+#[test]
+fn overlay_deadlines() {
+    let now = Instant::now();
+    let ago = |ms| Some(now - Duration::from_millis(ms));
+    assert_eq!(overlay_timeout(now, None, None, false), 1000);
+    assert_eq!(overlay_timeout(now, None, None, true), 250);
+    assert_eq!(overlay_timeout(now, ago(4910), ago(1980), true), 20);
+    assert_eq!(overlay_timeout(now, ago(4999), ago(100), false), 1);
+    assert_eq!(overlay_timeout(now, ago(5000), None, false), 0);
+    assert_eq!(
+        overlay_timeout(
+            now,
+            None,
+            Some(now - NOTICE_TTL + Duration::from_nanos(1)),
+            false
+        ),
+        1
+    );
 }
 
 #[test]

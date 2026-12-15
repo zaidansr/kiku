@@ -281,7 +281,7 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
     use live::Event;
     use std::time::{Duration, Instant};
     unsafe { paint::init() }
-    let engine = live::Live::new(dir.to_owned(), 0);
+    let engine = live::Live::new(dir.to_owned());
     unsafe { paint::LiveCaption::warm(reader) }
     anyhow::ensure!(matches!(
         engine.events.recv_timeout(Duration::from_secs(90))?,

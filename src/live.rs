@@ -1,6 +1,7 @@
 use crate::{audio, speech};
 use std::{
     collections::VecDeque,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::*},
@@ -85,12 +86,32 @@ fn defer_uncertain_particle_only_on_short_drafts() {
     assert_eq!(opening_text("今日の".into(), 5760, true), "今日の");
     assert_eq!(opening_text("ここに".into(), 5760, false), "ここに");
 }
+// All workers publish through the same auto-reset event. Signal *after*
+// enqueueing: the UI can drain the whole batch even if signals coalesce.
+#[derive(Clone)]
+struct EventSender {
+    tx: Sender<Event>,
+    ready: Option<Arc<OwnedHandle>>,
+}
+impl EventSender {
+    fn send(&self, event: Event) -> Result<(), std::sync::mpsc::SendError<Event>> {
+        self.tx.send(event)?;
+        if let Some(handle) = &self.ready {
+            unsafe {
+                let _ = windows::Win32::System::Threading::SetEvent(
+                    windows::Win32::Foundation::HANDLE(handle.as_raw_handle()),
+                );
+            }
+        }
+        Ok(())
+    }
+}
 pub struct Live {
     active: Arc<AtomicUsize>,
     generation: usize,
     english: Arc<AtomicBool>,
     jobs: Sender<Job>,
-    send: Sender<Event>,
+    send: EventSender,
     pub events: Receiver<Event>,
 }
 impl Live {
@@ -113,7 +134,13 @@ impl Live {
         }
     }
     fn channels() -> (Self, Receiver<Job>) {
-        let (send, events) = channel();
+        let (tx, events) = channel();
+        let ready = unsafe {
+            windows::Win32::System::Threading::CreateEventW(None, false, false, None)
+                .ok()
+                .map(|h| Arc::new(OwnedHandle::from_raw_handle(h.0)))
+        };
+        let send = EventSender { tx, ready };
         let (jobs, rx) = channel::<Job>();
         let active = Arc::new(AtomicUsize::new(0));
         let english = Arc::new(AtomicBool::new(true));
@@ -131,16 +158,12 @@ impl Live {
     pub fn idle() -> Self {
         Self::channels().0
     }
-    pub fn new(path: PathBuf, bar: usize) -> Self {
+    pub fn new(path: PathBuf) -> Self {
         let (state, rx) = Self::channels();
         let active = state.active.clone();
         let english = state.english.clone();
         let send = state.send.clone();
         thread::spawn(move || {
-            let wake = || unsafe {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
-                PostMessageW(bar as _, WM_NULL, 0, 0);
-            };
             let (translate, requests) =
                 std::sync::mpsc::sync_channel::<(usize, String, bool, Instant)>(6);
             let dir = path.clone();
@@ -172,21 +195,9 @@ impl Live {
                         match result {
                             Ok(en) if !final_line && !en.is_empty() => {
                                 let _ = results.send(Event::Preview(id, line, en, due));
-                                if bar != 0 {
-                                    unsafe {
-                                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                                            bar as _, 0, 0, 0,
-                                        );
-                                    }
-                                }
                             }
                             Ok(en) if !en.is_empty() => {
                                 let _ = results.send(Event::English(id, line, en, due));
-                                unsafe {
-                                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                                        bar as _, 0, 0, 0,
-                                    );
-                                }
                             }
                             Err(_) => {
                                 worker = None;
@@ -206,13 +217,11 @@ impl Live {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = send.send(Event::Error(0, e.to_string()));
-                    wake();
                     return;
                 }
             };
             let reader = crate::reading::Reader::open(&path).ok();
             let _ = send.send(Event::Ready);
-            wake();
             let mut draft = speech::Draft::default();
             let mut pending = VecDeque::<Job>::new();
             loop {
@@ -295,7 +304,6 @@ impl Live {
                                 timing.audio = x;
                             }
                             let _ = send.send(Event::Caption(id, line, end, immediate, timing));
-                            wake();
                         }
                         if let Some(text) = request {
                             let _ = translate.try_send((id, text, end, due));
@@ -320,6 +328,30 @@ impl Live {
     }
     pub fn stop(&self) {
         self.active.store(0, Relaxed);
+    }
+    pub fn wait_input(&self, timeout_ms: u32) -> u32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+        };
+        let handle = self.send.ready.as_ref().map(|h| h.as_raw_handle());
+        let timeout = if handle.is_some() {
+            timeout_ms
+        } else {
+            timeout_ms.min(12)
+        };
+        let result = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                u32::from(handle.is_some()),
+                handle.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if result == windows_sys::Win32::Foundation::WAIT_FAILED {
+            thread::sleep(std::time::Duration::from_millis(4));
+        }
+        result
     }
     pub fn start(&mut self) {
         self.generation += 1;
@@ -351,5 +383,91 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::{ptr::null_mut, time::Duration};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        UI::WindowsAndMessaging::*,
+    };
+
+    #[test]
+    fn worker_signals_and_pending_window_input() {
+        // Isolate the Windows message queue from all other test windows.
+        thread::spawn(|| unsafe {
+            let live = Live::idle();
+            assert!(live.send.ready.is_some());
+            live.send.send(Event::Ready).unwrap();
+            live.send.send(Event::TranslationUnavailable(1)).unwrap();
+            assert_eq!(live.wait_input(1000), WAIT_OBJECT_0);
+            assert_eq!(live.events.try_iter().count(), 2);
+            assert_eq!(live.wait_input(0), WAIT_TIMEOUT);
+            let send = live.send.clone();
+            let worker = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(10));
+                send.send(Event::Error(2, "synthetic".into())).unwrap();
+            });
+            assert_eq!(live.wait_input(1000), WAIT_OBJECT_0);
+            assert!(matches!(live.events.try_recv(), Ok(Event::Error(2, _))));
+            worker.join().unwrap();
+            let mut msg: MSG = std::mem::zeroed();
+            assert_ne!(PostMessageW(null_mut(), WM_APP + 37, 0, 0), 0);
+            assert_ne!(PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE), 0);
+            assert_eq!(live.wait_input(10), WAIT_OBJECT_0 + 1);
+            assert_ne!(PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE), 0);
+            assert_eq!(msg.message, WM_APP + 37);
+            assert_eq!(live.wait_input(3), WAIT_TIMEOUT);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "Compares UI wait loops with synthetic audio meter traffic"]
+    fn wake_throughput() {
+        for polling in [true, false] {
+            let mut live = Live::idle();
+            if polling {
+                live.send.ready = None;
+            }
+            let send = live.send.clone();
+            let (start_tx, start_rx) = channel();
+            let worker = thread::spawn(move || {
+                for i in 1..=24 {
+                    thread::sleep(Duration::from_millis(83));
+                    start_tx.send(Instant::now()).unwrap();
+                    send.send(Event::Level(i, 0.5)).unwrap();
+                }
+            });
+            let mut times = vec![];
+            let mut waits = 0;
+            let start = Instant::now();
+            while times.len() < 24 {
+                if polling {
+                    unsafe {
+                        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 12, QS_ALLINPUT);
+                    }
+                } else {
+                    live.wait_input(1000);
+                }
+                waits += 1;
+                for _ in live.events.try_iter() {
+                    times.push(start_rx.recv().unwrap().elapsed().as_micros());
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+            }
+            worker.join().unwrap();
+            times.sort_unstable();
+            println!(
+                "WAKE polling={polling} waits={waits} median={}us p95={}us duration={:?}",
+                times[12],
+                times[22],
+                start.elapsed()
+            );
+        }
     }
 }
