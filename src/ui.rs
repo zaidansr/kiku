@@ -566,7 +566,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     &rows,
                     area(bar),
                     library.is_bookmarks(),
-                    library.matched_line(),
+                    library.revision_start(),
                 )
             }
         }
@@ -758,6 +758,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 history_cache = None;
             }
             Action::Home | Action::Transcripts => {
+                if let Some((row, part)) = study.take_progress() {
+                    if let Err(err) = library.save_progress(row, part) {
+                        error(&format!("Could not save your reading position. {err}"))
+                    }
+                }
                 finish(&mut recorder);
                 menu.close();
                 overlay = false;

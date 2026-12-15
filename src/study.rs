@@ -550,6 +550,7 @@ pub struct Study {
     revealed: bool,
     library: bool,
     transcript: bool,
+    reading_progress: Option<(usize, usize)>,
     bookmarks: bool,
     ready_bookmarks: Option<usize>,
     links: Vec<PageLink>,
@@ -584,13 +585,26 @@ impl Study {
     pub unsafe fn hide_window(&self) {
         ShowWindow(self.hwnd, SW_HIDE);
     }
+    pub fn take_progress(&mut self) -> Option<(usize, usize)> {
+        self.reading_progress.take()
+    }
+    fn reading(&self) -> bool {
+        self.transcript
+            && !self.sample
+            && !self.bookmarks
+            && !self.cards_view
+            && !self.home_view
+            && !self.book.practice
+            && !self.book.card_context
+            && !self.book.quiz_context
+    }
     pub unsafe fn open_transcript(
         &mut self,
         r: &Reader,
         rows: &[Row],
         area: RECT,
         bookmarks: bool,
-        matched: usize,
+        (matched, part): (usize, usize),
     ) {
         self.archive.stop();
         self.home_view = false;
@@ -605,7 +619,8 @@ impl Study {
         self.book.page = self
             .links
             .iter()
-            .position(|link| link.source == rows.len().saturating_sub(matched + 1))
+            .find(|link| rows.len() - 1 - link.source == matched)
+            .map(|link| link.first + part.min(link.parts - 1))
             .unwrap_or(0);
         self.library = false;
         self.book.practice = false;
@@ -1290,6 +1305,7 @@ impl Study {
             revealed: false,
             library: false,
             transcript: false,
+            reading_progress: None,
             bookmarks: false,
             ready_bookmarks: None,
             links: vec![],
@@ -1301,6 +1317,7 @@ impl Study {
     fn load(&mut self, r: &Reader, history: &[Row], sample: bool) {
         self.library = false;
         self.transcript = false;
+        self.reading_progress = None;
         self.bookmarks = false;
         self.links.clear();
         self.revealed = false;
@@ -1455,6 +1472,8 @@ impl Study {
                 Action::Home
             };
         }
+        let prior_page = self.book.page;
+        let was_reading = self.reading();
         if self.home_view {
             if (18..52).contains(&y) && (352..457).contains(&x) {
                 self.tour = Some(0);
@@ -1519,6 +1538,12 @@ impl Study {
         } else if self.transcript && (65..104).contains(&y) && (22..182).contains(&x) {
             self.hide_window();
             return Action::Transcripts;
+        } else if self.reading()
+            && self.book.page > 0
+            && (65..103).contains(&y)
+            && (190..385).contains(&x)
+        {
+            self.book.page = 0;
         } else if self.bookmarks
             && !self.cards_view
             && !self.book.practice
@@ -1610,6 +1635,14 @@ impl Study {
             }
         } else {
             self.book.click(x, y)
+        }
+        if was_reading && self.reading() && prior_page != self.book.page {
+            if let Some(link) = self.links.get(self.book.page) {
+                self.reading_progress = Some((
+                    self.source.len() - 1 - link.source,
+                    self.book.page - link.first,
+                ));
+            }
         }
         let mut rect = zeroed();
         GetWindowRect(self.hwnd, &mut rect);
@@ -1740,6 +1773,9 @@ impl Study {
             return c;
         }
         if !b.practice {
+            if self.reading() && b.page > 0 {
+                btn("Start over", 190., 65., 195., 38., BUTTON);
+            }
             if self.bookmarks && !self.sample {
                 btn("Remove bookmark", 190., 65., 195., 38., BUTTON);
             }
@@ -2464,7 +2500,7 @@ mod tests {
                 &[("海".into(), "sea".into()), ("駅".into(), "station".into())],
                 bounds,
                 false,
-                0,
+                (0, 0),
             );
             assert!(study.transcript);
             assert_eq!(study.book.lines[0].0[0][0], "海");

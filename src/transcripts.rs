@@ -843,7 +843,11 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         _ => DefWindowProcW(h, m, w, l),
     }
 }
+// Only filenames, file fingerprints and zero-based row/part offsets live here.
+type Positions = std::collections::BTreeMap<String, (u64, usize, usize)>;
+const POSITIONS: &str = "reading-v1.json";
 pub struct Library {
+    positions: Positions,
     hwnd: HWND,
     sessions: Vec<Session>,
     query: String,
@@ -881,6 +885,7 @@ impl Library {
         ensure!(!hwnd.is_null(), "Could not create transcript library");
         Ok(Self {
             hwnd,
+            positions: Positions::default(),
             sessions: vec![],
             query: String::new(),
             editing: false,
@@ -926,6 +931,49 @@ impl Library {
         self.selected_session()
             .is_some_and(|s| s.path.file_name().is_some_and(|name| name == BOOKMARKS))
     }
+    fn resume(&self) -> Option<(usize, usize)> {
+        if !self.query.is_empty() || self.is_bookmarks() {
+            return None;
+        }
+        let session = self.selected_session()?;
+        let &(hash, row, part) = self.positions.get(session.path.file_name()?.to_str()?)?;
+        (hash == session.fingerprint && row < session.rows.len() && (row, part) != (0, 0))
+            .then_some((row, part))
+    }
+    pub fn revision_start(&self) -> (usize, usize) {
+        self.resume().unwrap_or_else(|| (self.matched_line(), 0))
+    }
+    pub fn save_progress(&mut self, row: usize, part: usize) -> Result<()> {
+        // Searching is a temporary lookup and must leave normal reading untouched.
+        if !self.query.is_empty() || self.is_bookmarks() {
+            return Ok(());
+        }
+        let Some(session) = self.selected_session() else {
+            return Ok(());
+        };
+        if row >= session.rows.len() {
+            return Ok(());
+        }
+        let file = session
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Invalid session name")?
+            .to_owned();
+        let root = session.path.parent().context("Missing transcript folder")?;
+        let path = root.join(POSITIONS);
+        let mut positions = self.positions.clone();
+        if (row, part) == (0, 0) {
+            positions.remove(&file);
+        } else {
+            positions.insert(file, (session.fingerprint, row, part));
+        }
+        if positions != self.positions {
+            atomic_write(&path, &serde_json::to_string(&positions)?)?;
+            self.positions = positions;
+        }
+        Ok(())
+    }
     fn refresh(&mut self, force: bool) {
         if let Err(err) = folder().and_then(|root| self.refresh_from(&root, force)) {
             self.error = err.to_string();
@@ -937,6 +985,26 @@ impl Library {
             .filter(|_| force || !self.query.is_empty())
             .map(|s| (s.path.clone(), self.matched_line()));
         self.sessions = reload(root, &mut self.sessions, force)?;
+        let mut saved: Positions = fs::read(root.join(POSITIONS))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        self.positions.clear();
+        if !saved.is_empty() {
+            for session in &self.sessions {
+                let Some(name) = session.path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if let Some((hash, row, part)) = saved.remove(name) {
+                    if hash == session.fingerprint
+                        && row < session.rows.len()
+                        && part <= session.rows[row].0.len()
+                    {
+                        self.positions.insert(name.to_owned(), (hash, row, part));
+                    }
+                }
+            }
+        }
         self.error.clear();
         self.refilter();
         if let Some((path, line)) = anchor {
@@ -1144,7 +1212,14 @@ impl Library {
                 ) == IDYES
             {
                 match session.remove_if_unchanged() {
-                    Ok(()) => self.refresh(false),
+                    Ok(()) => {
+                        if let Err(err) = self.save_progress(0, 0) {
+                            crate::ui::error(&format!(
+                                "Transcript deleted. Could not clear the reading position. {err}"
+                            ));
+                        }
+                        self.refresh(false)
+                    }
                     Err(e) => crate::ui::error(&format!("Could not delete this session. {e}")),
                 }
                 changed = true
@@ -1344,9 +1419,21 @@ impl Library {
                 );
             }
             let ready = self.selected_session().is_some_and(|s| !s.rows.is_empty());
+            let open_label = match self.resume() {
+                Some((row, 0)) => format!("Resume at caption {}", row + 1),
+                Some((row, part)) => {
+                    format!(
+                        "Resume caption {} · Part {}",
+                        row + 1,
+                        part.saturating_add(1)
+                    )
+                }
+                None if !self.query.is_empty() => "Open matching caption".into(),
+                None => "Open for revision".into(),
+            };
             button(
                 &c,
-                "Open for revision",
+                &open_label,
                 24.,
                 468.,
                 240.,
@@ -1745,6 +1832,63 @@ mod tests {
         fs::remove_dir(&root).unwrap();
         lib.refresh_from(&root, false).unwrap();
         assert!(lib.sessions.is_empty() && lib.visible.is_empty());
+    }
+
+    #[test]
+    fn reading_position_survives_reopen_and_yields_to_search() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-position-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("episode.txt");
+        let pos = root.join(POSITIONS);
+        let data="Kiku transcript\nSession\tEpisode one\nJapanese\t海に行こう\nEnglish\tBeach\nJapanese\t今日は友達と一緒に電車に乗って海を見に行きました\nEnglish\tTrain ride\n";
+        fs::write(&file, data).unwrap();
+        let mut lib = unsafe { Library::new().unwrap() };
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.revision_start(), (0, 0));
+        lib.save_progress(1, 1).unwrap();
+        assert!(!fs::read_to_string(&pos).unwrap().contains("海"));
+        drop(lib);
+        let mut lib = unsafe { Library::new().unwrap() };
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.revision_start(), (1, 1));
+        if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            unsafe {
+                paint::init();
+                lib.draw()
+                    .export(Path::new(&path).join("resume.raw"))
+                    .unwrap();
+            }
+        }
+        lib.set_query("beach".into());
+        assert_eq!(lib.revision_start(), (0, 0));
+        lib.save_progress(0, 0).unwrap();
+        lib.set_query("ride".into());
+        assert_eq!(lib.revision_start(), (1, 0));
+        lib.set_query(String::new());
+        assert_eq!(lib.revision_start(), (1, 1));
+        lib.save_progress(0, 0).unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.revision_start(), (0, 0));
+        lib.save_progress(1, 1).unwrap();
+        fs::write(&file, data.replace("Beach", "Water")).unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.revision_start(), (0, 0));
+        fs::write(&pos, "invalid").unwrap();
+        lib.refresh_from(&root, false).unwrap();
+        assert_eq!(lib.revision_start(), (0, 0));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            data.replace("Beach", "Water")
+        );
+        fs::remove_file(file).unwrap();
+        fs::remove_file(pos).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]
