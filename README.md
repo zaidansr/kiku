@@ -14,11 +14,17 @@ This earlier demo starts at the toolbar. In the current version, select **Launch
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kiku-demo.mp4)
 
+## First time using Kiku?
+
+The three-step introduction shows how to listen, follow the matching colors, and save a transcript. Select **Skip tour** to jump straight to Home. Open **Quick tour** on Home to see it again. You can use the arrow keys to go back and forward.
+
+![Kiku Quick tour showing a color-coded example sentence](docs/kiku-tour.png)
+
 ## Choose how to study
 
 ![Kiku Home with Launch bar, Flashcards, Revision, Transcripts and an audio switch](docs/kiku-home.png)
 
-- **Launch bar** opens the floating captions. Choose **Listen** to start. Closing the bar stops listening and takes you home.
+- **Launch bar** opens the floating captions. Choose **Listen** to start. Click **Home** on the right to finish a transcript, stop listening and return to the main window.
 - **Flashcards** shows one word at a time. Reveal the answer and choose **Got it** or **Study again**. Retry missed cards, or switch to **Quiz** for multiple-choice questions.
 - **Revision** lets you revisit recent captions, switch to six sample phrases, or replay and delete your saved clips. Use the source switch at the top left to cycle through the available sets.
 - **Transcripts** lists the sessions you recorded. Choose one and select **Open for revision** to read it in order, make flashcards, or take a quiz. Choose **View text file** to open the timestamped text.

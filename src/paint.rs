@@ -276,7 +276,138 @@ impl Drop for Canvas {
     }
 }
 
-pub const WIDTH: i32 = 540;
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Home,
+    Audio,
+    Book,
+    Cards,
+    Quiz,
+    File,
+    Check,
+    Clock,
+    Copy,
+    Eye,
+    Guide,
+    Chat,
+}
+impl Canvas {
+    pub unsafe fn icon(&self, icon: Icon, x: f32, y: f32, size: f32, color: u32) {
+        use Icon::*;
+        let k = size / 20.;
+        let mut pen = null_mut();
+        GdipCreatePen1(color, 1.85 * k, UnitPixel, &mut pen);
+        GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
+        let line = |points: &[(i32, i32)]| {
+            for p in points.windows(2) {
+                GdipDrawLine(
+                    self.g,
+                    pen,
+                    x + p[0].0 as f32 * k,
+                    y + p[0].1 as f32 * k,
+                    x + p[1].0 as f32 * k,
+                    y + p[1].1 as f32 * k,
+                );
+            }
+        };
+        let circle = || {
+            GdipDrawEllipse(self.g, pen, x - 8. * k, y - 8. * k, 16. * k, 16. * k);
+        };
+        match icon {
+            Home => {
+                line(&[(-9, 0), (0, -8), (9, 0)]);
+                line(&[
+                    (-7, -1),
+                    (-7, 8),
+                    (-2, 8),
+                    (-2, 2),
+                    (2, 2),
+                    (2, 8),
+                    (7, 8),
+                    (7, -1),
+                ])
+            }
+            Audio => {
+                for (i, h) in [3, 6, 9, 5, 2].into_iter().enumerate() {
+                    let a = i as i32 * 4 - 8;
+                    line(&[(a, -h), (a, h)])
+                }
+            }
+            Book => {
+                line(&[
+                    (-8, -7),
+                    (0, -5),
+                    (8, -7),
+                    (8, 6),
+                    (0, 8),
+                    (-8, 6),
+                    (-8, -7),
+                ]);
+                line(&[(0, -5), (0, 8)])
+            }
+            Cards | Copy => {
+                line(&[(-8, -3), (3, -3), (3, 8), (-8, 8), (-8, -3)]);
+                line(&[(-4, -7), (8, -7), (8, 4)])
+            }
+            File => {
+                line(&[(-6, -8), (3, -8), (7, -4), (7, 8), (-6, 8), (-6, -8)]);
+                line(&[(-3, -1), (4, -1)]);
+                line(&[(-3, 3), (2, 3)])
+            }
+            Quiz => line(&[
+                (0, -9),
+                (2, -2),
+                (9, 0),
+                (2, 2),
+                (0, 9),
+                (-2, 2),
+                (-9, 0),
+                (-2, -2),
+                (0, -9),
+            ]),
+            Check => {
+                circle();
+                line(&[(-4, 0), (-1, 3), (4, -3)])
+            }
+            Clock => {
+                circle();
+                line(&[(0, -5), (0, 0), (4, 2)])
+            }
+            Eye => {
+                GdipDrawArc(
+                    self.g,
+                    pen,
+                    x - 9. * k,
+                    y - 6. * k,
+                    18. * k,
+                    12. * k,
+                    0.,
+                    360.,
+                );
+                self.pill(x - 3. * k, y - 3. * k, 6. * k, 6. * k, color);
+            }
+            Guide => {
+                circle();
+                self.text("?", x, y, 12. * k, color, true, false);
+            }
+            Chat => {
+                line(&[
+                    (-8, -7),
+                    (8, -7),
+                    (8, 5),
+                    (-2, 5),
+                    (-6, 8),
+                    (-6, 5),
+                    (-8, 5),
+                    (-8, -7),
+                ]);
+                line(&[(-4, -1), (4, -1)])
+            }
+        }
+        GdipDeletePen(pen);
+    }
+}
+pub const WIDTH: i32 = 584;
 pub const BAR_HEIGHT: i32 = 54;
 const INK: u32 = 0xff172d38;
 const GREEN: u32 = 0xff126857;
@@ -323,7 +454,7 @@ pub fn control(x: i32) -> Control {
         389..=420 => Control::Smaller,
         421..=453 => Control::Bigger,
         454..=495 => Control::Options,
-        496..540 => Control::Home,
+        496..584 => Control::Home,
         _ => Control::None,
     }
 }
@@ -339,8 +470,8 @@ pub unsafe fn player_bar(
     hover: Control,
 ) -> Canvas {
     let c = Canvas::paper(WIDTH, BAR_HEIGHT);
-    c.rounded(0., 0., 540., 54., 19., 0x70203940);
-    c.rounded(1., 1., 538., 52., 18., 0xfff8f8f5);
+    c.rounded(0., 0., 584., 54., 19., 0x70203940);
+    c.rounded(1., 1., 582., 52., 18., 0xfff8f8f5);
     c.brand(12., 10., 34., if live { level } else { 0. });
     c.left("Kiku", 56., 18., 16., INK, true);
     let loading = state.starts_with("Warming");
@@ -366,6 +497,13 @@ pub unsafe fn player_bar(
             INK
         },
     );
+    if !loading {
+        if live {
+            c.rounded(159., 22., 10., 10., 2., 0xffffffff)
+        } else {
+            c.icon(Icon::Audio, 162., 27., 14., 0xffffffff)
+        }
+    }
     c.text(
         if loading {
             "Loading"
@@ -374,7 +512,7 @@ pub unsafe fn player_bar(
         } else {
             "Listen"
         },
-        185.,
+        if loading { 185. } else { 194. },
         27.,
         14.,
         if loading { 0xff57666b } else { 0xffffffff },
@@ -435,24 +573,26 @@ pub unsafe fn player_bar(
         (Control::Smaller, "−", 405., 31., 19.),
         (Control::Bigger, "+", 437., 31., 18.),
         (Control::Options, "•••", 475., 38., 13.),
-        (Control::Home, "×", 515., 31., 20.),
     ] {
         if hover == button {
-            c.rounded(
-                x - w / 2.,
-                11.,
-                w,
-                32.,
-                9.,
-                if button == Control::Home {
-                    0xffffe0da
-                } else {
-                    0xffe1eae7
-                },
-            )
+            c.rounded(x - w / 2., 11., w, 32., 9., 0xffe1eae7)
         }
         c.text(s, x, 27., z, INK, true, false);
     }
+    c.rounded(
+        496.,
+        9.,
+        79.,
+        36.,
+        12.,
+        if hover == Control::Home {
+            0xffc6e5db
+        } else {
+            0xffe3efea
+        },
+    );
+    c.icon(Icon::Home, 513., 27., 16., GREEN);
+    c.text("Home", 547., 27., 13., GREEN, true, false);
     c
 }
 #[test]
@@ -461,6 +601,8 @@ fn toolbar_controls() {
     assert_eq!(control(185), Listen);
     assert_eq!(control(279), Record);
     assert_eq!(control(475), Options);
+    assert_eq!(control(513), Control::Home);
+    assert_eq!(control(560), Control::Home);
     if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
         unsafe {
             init();

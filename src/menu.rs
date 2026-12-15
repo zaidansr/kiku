@@ -87,6 +87,8 @@ pub struct Menu {
     recent: bool,
     english: bool,
     confirmed: bool,
+    can_copy: bool,
+    reviewing: bool,
     shortcut: Option<String>,
     timing: String,
     x: i32,
@@ -124,6 +126,8 @@ impl Menu {
             recent: false,
             english: false,
             confirmed: false,
+            can_copy: false,
+            reviewing: false,
             shortcut: None,
             timing: String::new(),
             x: 0,
@@ -156,6 +160,12 @@ impl Menu {
                 (RECENT, "Recent captions", 466),
             ] {
                 let mut item = Item::new(id, label, y);
+                if id == 2 {
+                    item.enabled = self.can_copy;
+                }
+                if id == 3 {
+                    item.enabled = self.reviewing;
+                }
                 if id == 6 {
                     item.enabled = self.shortcut.is_some();
                     item.hint = self
@@ -179,6 +189,8 @@ impl Menu {
         shortcut: Option<&str>,
         timing: String,
         confirmed: bool,
+        can_copy: bool,
+        reviewing: bool,
     ) {
         if IsWindowVisible(self.hwnd) != 0 {
             self.close();
@@ -193,6 +205,8 @@ impl Menu {
             .collect();
         self.english = english;
         self.confirmed = confirmed;
+        self.can_copy = can_copy;
+        self.reviewing = reviewing;
         self.shortcut = shortcut.map(str::to_string);
         self.timing = timing;
         self.recent = false;
@@ -393,9 +407,31 @@ impl Menu {
             if title != r.label {
                 title.push('…')
             }
+            if !self.recent {
+                use crate::paint::Icon::*;
+                let icon = match r.id {
+                    1 => Chat,
+                    8 => Check,
+                    202 => Home,
+                    203 => File,
+                    200 => Book,
+                    201 => Quiz,
+                    2 => Copy,
+                    3 => Audio,
+                    6 => Eye,
+                    _ => Clock,
+                };
+                c.icon(
+                    icon,
+                    35.,
+                    r.y as f32 + 18.,
+                    17.,
+                    if r.enabled { 0xff126857 } else { DIM },
+                );
+            }
             c.left(
                 &title,
-                26.,
+                if self.recent { 26. } else { 56. },
                 r.y as f32 + 18.,
                 14.,
                 color,
@@ -467,6 +503,26 @@ mod tests {
                 m.draw()
                     .export(std::path::Path::new(&path).join("menu.raw"))
                     .unwrap();
+            }
+            assert_eq!(m.hit(55, 370), None);
+            assert_eq!(m.hit(55, 408), None);
+            m.can_copy = true;
+            m.reviewing = true;
+            m.rebuild();
+            for (y, id) in [
+                (84, 1),
+                (124, 8),
+                (202, 202),
+                (240, 203),
+                (278, 200),
+                (316, 201),
+                (370, 2),
+                (408, 3),
+                (446, 6),
+                (484, RECENT),
+            ] {
+                let index = m.hit(60, y).unwrap();
+                assert_eq!(m.items[index].id, id);
             }
             m.recent = true;
             m.rebuild();

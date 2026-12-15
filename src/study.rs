@@ -165,15 +165,6 @@ impl Book {
         self.pick = Some(n)
     }
     fn click(&mut self, x: i32, y: i32) {
-        if (12..51).contains(&y) {
-            if (186..280).contains(&x) {
-                self.practice = false
-            }
-            if (286..402).contains(&x) {
-                self.practice = true
-            }
-            return;
-        }
         if !self.practice {
             if (411..461).contains(&y) {
                 if (22..167).contains(&x) {
@@ -240,7 +231,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_LBUTTONDOWN => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
-            if (y < 56 && x < 460 && HOME.get()) || y < 9 || x < 8 || x > 566 {
+            if (y < 56 && x < 345 && HOME.get()) || y < 9 || x < 8 || x > 566 {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if y < 54 && x >= 520 {
                 HIT.set(Some((541, 30)));
@@ -260,6 +251,7 @@ pub struct Study {
     hwnd: HWND,
     pub archive: crate::archive::Archive,
     pub record: bool,
+    tour: Option<usize>,
     home_view: bool,
     cards_view: bool,
     revealed: bool,
@@ -304,12 +296,208 @@ impl Study {
         self.draw().show(self.hwnd, x, y);
         SetForegroundWindow(self.hwnd);
     }
+    fn tour_marker() -> Option<std::path::PathBuf> {
+        std::env::var_os("LOCALAPPDATA").map(|p| {
+            std::path::PathBuf::from(p)
+                .join("Kiku")
+                .join("tour-v1.done")
+        })
+    }
+    pub unsafe fn welcome(&mut self, area: RECT) {
+        if !Self::tour_marker().is_some_and(|p| p.exists()) {
+            self.tour = Some(0);
+        }
+        self.home(area);
+    }
+    fn finish_tour(&mut self) {
+        self.tour = None;
+        #[cfg(not(test))]
+        if let Some(path) = Self::tour_marker() {
+            if let Some(folder) = path.parent() {
+                if std::fs::create_dir_all(folder).is_ok() {
+                    let _ = std::fs::write(path, b"1");
+                }
+            }
+        }
+    }
+    unsafe fn guide(&self, page: usize) -> Canvas {
+        use paint::Icon::*;
+        let c = Canvas::paper(W, H);
+        c.background(BG);
+        c.brand(24., 18., 34., 0.);
+        c.left("Kiku", 69., 35., 24., INK, true);
+        c.left(
+            &format!("Quick tour   /   {} of 3", page + 1),
+            143.,
+            36.,
+            13.,
+            DIM,
+            false,
+        );
+        c.text(
+            "Skip tour",
+            500.,
+            35.,
+            14.,
+            if hovering(446., 14., 112., 43.) {
+                GREEN
+            } else {
+                DIM
+            },
+            true,
+            false,
+        );
+        let (title, a, b) = match page {
+            0 => (
+                "Listen to a show",
+                "Launch the bar and wait for Ready. Play Japanese audio,",
+                "then click Listen. Other apps playing sound can be heard too.",
+            ),
+            1 => (
+                "Follow one color",
+                "Match a word to its hiragana, pronunciation and meaning.",
+                "Drag the Kiku logo to move captions. Use − and + to resize.",
+            ),
+            _ => (
+                "Save a transcript",
+                "Click Record to save lines, then Save to finish the transcript.",
+                "Home stops listening. Open Transcripts to study your session.",
+            ),
+        };
+        c.left(title, 28., 104., 29., INK, true);
+        c.rounded(26., 137., 522., 158., 19., INK);
+        let chip = |x: f32, w: f32, label: &str, icon: paint::Icon, bg: u32, fg: u32| {
+            c.rounded(x, 191., w, 50., 14., bg);
+            match label {
+                "Record" => c.pill(x + 17., 209., 14., 14., fg),
+                "Save" => c.rounded(x + 18., 210., 12., 12., 2., fg),
+                _ => c.icon(icon, x + 24., 216., 20., fg),
+            }
+            c.text(label, x + w / 2. + 13., 216., 15., fg, true, false);
+        };
+        let mint = 0xffa4e4ce;
+        if page == 0 {
+            for i in 0..2 {
+                for (j, h) in [12., 22., 41., 59., 31., 16., 42., 26., 12.]
+                    .iter()
+                    .enumerate()
+                {
+                    c.rounded(
+                        80. + i as f32 * 322. + j as f32 * 11.,
+                        216. - h / 2.,
+                        5.,
+                        *h,
+                        2.5,
+                        if j == 3 { 0xffff927c } else { mint },
+                    );
+                }
+            }
+            chip(219., 136., "Listen", Audio, 0xfff8f8f5, INK);
+        } else if page == 1 {
+            let (words, en) = &samples()[0];
+            for ((word, x), color) in words
+                .iter()
+                .zip([149., 287., 425.])
+                .zip([mint, 0xffffbc87, 0xffb8c5ff])
+            {
+                for (i, line) in word.iter().enumerate() {
+                    c.text(
+                        line,
+                        x,
+                        [163., 192., 215., 237.][i],
+                        [22., 15., 14., 13.][i],
+                        color,
+                        i == 0,
+                        i < 2,
+                    );
+                }
+            }
+            c.text(en, 287., 272., 15., 0xffffffff, true, false);
+        } else {
+            chip(63., 125., "Record", Audio, 0xffffe3dd, 0xffab3226);
+            chip(227., 109., "Save", Check, 0xffcf3d32, 0xffffffff);
+            chip(375., 136., "Transcripts", File, BG, INK);
+            for x in [207., 355.] {
+                c.text("→", x, 216., 20., mint, true, false);
+            }
+            c.text(
+                "Text only unless you enable Keep audio clips",
+                287.,
+                268.,
+                13.,
+                0xffd4e7e5,
+                false,
+                false,
+            );
+        }
+        c.left(a, 28., 326., 16., INK, false);
+        c.left(b, 28., 352., 16., INK, false);
+        if page > 0 {
+            c.rounded(
+                26.,
+                403.,
+                95.,
+                46.,
+                13.,
+                if hovering(26., 403., 95., 46.) {
+                    0xffdce8e2
+                } else {
+                    BUTTON
+                },
+            );
+            c.text("Back", 73., 426., 15., INK, true, false);
+        }
+        for i in 0..3 {
+            c.pill(
+                243. + i as f32 * 30.,
+                423.,
+                23.,
+                6.,
+                if i <= page { GREEN } else { 0xffd8dfdb },
+            );
+        }
+        c.rounded(
+            402.,
+            403.,
+            146.,
+            46.,
+            13.,
+            if hovering(402., 403., 146., 46.) {
+                0xff094c40
+            } else {
+                GREEN
+            },
+        );
+        c.text(
+            if page == 2 { "Go to Home" } else { "Next  →" },
+            475.,
+            426.,
+            16.,
+            0xffffffff,
+            true,
+            false,
+        );
+        c
+    }
     unsafe fn dashboard(&self) -> Canvas {
         let c = Canvas::paper(W, H);
         c.background(BG);
         c.brand(24., 18., 34., 0.);
         c.left("Kiku", 69., 35., 25., INK, true);
-        c.left("Your listening workspace", 140., 36., 12., DIM, false);
+        c.rounded(
+            352.,
+            18.,
+            105.,
+            34.,
+            10.,
+            if hovering(352., 18., 105., 34.) {
+                0xffdce8e2
+            } else {
+                BUTTON
+            },
+        );
+        c.icon(paint::Icon::Guide, 370., 35., 17., GREEN);
+        c.text("Quick tour", 416., 35., 13., INK, true, false);
         c.text("−", 493., 33., 23., DIM, false, false);
         c.text("×", 541., 33., 24., INK, false, false);
         c.rounded(
@@ -399,8 +587,9 @@ impl Study {
                 0xffedf1ed
             },
         );
-        c.left("Transcripts", 43., 376., 15., INK, true);
-        c.left("Saved listening sessions", 149., 376., 13., DIM, false);
+        c.icon(paint::Icon::File, 44., 376., 17., GREEN);
+        c.left("Transcripts", 62., 376., 15., INK, true);
+        c.left("Saved listening sessions", 163., 376., 13., DIM, false);
         c.text("Open library  →", 479., 376., 13., GREEN, true, false);
         c.left("Keep audio clips", 25., 418., 15., INK, true);
         c.left(
@@ -614,6 +803,7 @@ impl Study {
             hwnd,
             archive: crate::archive::Archive::open().unwrap_or_default(),
             record: false,
+            tour: None,
             home_view: false,
             cards_view: false,
             revealed: false,
@@ -669,7 +859,13 @@ impl Study {
     }
     pub unsafe fn poll(&mut self, r: &Reader, history: &[Row]) -> Action {
         let key = KEY.replace(0);
-        if key != 0 && !self.home_view {
+        if self.tour.is_some() {
+            match key {
+                0x25 => HIT.set(Some((65, 426))),
+                0x27 | 13 | 32 => HIT.set(Some((475, 426))),
+                _ => {}
+            }
+        } else if key != 0 && !self.home_view {
             match key {
                 0x48 => return Action::Home,
                 0x20 | 0x0d if self.cards_view => {
@@ -703,6 +899,26 @@ impl Study {
         if IsWindowVisible(self.hwnd) == 0 {
             return Action::None;
         }
+        if let Some(page) = self.tour {
+            if y < 57 && x >= 446 {
+                self.finish_tour()
+            } else if (403..449).contains(&y) {
+                if (26..121).contains(&x) {
+                    self.tour = Some(page.saturating_sub(1))
+                }
+                if (402..548).contains(&x) {
+                    if page == 2 {
+                        self.finish_tour()
+                    } else {
+                        self.tour = Some(page + 1)
+                    }
+                }
+            }
+            let mut rect = zeroed();
+            GetWindowRect(self.hwnd, &mut rect);
+            self.draw().show(self.hwnd, rect.left, rect.top);
+            return Action::None;
+        }
         if y < 55 && x >= 520 {
             return if self.home_view {
                 Action::Quit
@@ -711,6 +927,9 @@ impl Study {
             };
         }
         if self.home_view {
+            if (18..52).contains(&y) && (352..457).contains(&x) {
+                self.tour = Some(0);
+            }
             if y < 55 && x >= 465 {
                 ShowWindow(self.hwnd, SW_MINIMIZE);
                 return Action::None;
@@ -777,7 +996,7 @@ impl Study {
             return Action::Transcripts;
         } else if (65..104).contains(&y) && (22..181).contains(&x) {
             if history.is_empty() && self.archive.clips.is_empty() {
-                MessageBoxW(self.hwnd,wide("Launch the bar and click Listen to collect captions. Enable Save audio on Home to keep clips.").as_ptr(),wide("Sample phrases").as_ptr(),MB_OK|MB_ICONINFORMATION);
+                MessageBoxW(self.hwnd,wide("Launch the bar and click Listen to collect captions. Enable Keep audio clips on Home to keep clips.").as_ptr(),wide("Sample phrases").as_ptr(),MB_OK|MB_ICONINFORMATION);
             } else {
                 self.source_next(r, history)
             }
@@ -828,6 +1047,9 @@ impl Study {
     unsafe fn draw(&self) -> Canvas {
         HOME.set(self.home_view);
         if self.home_view {
+            if let Some(page) = self.tour {
+                return self.guide(page);
+            }
             return self.dashboard();
         }
         let b = &self.book;
@@ -862,10 +1084,29 @@ impl Study {
             };
             c.rounded(x, y, w, h, if y < 55. { 9. } else { 12. }, fill);
             let width = c.text(s, -5000., -100., 16., 0, true, true);
-            let size = 16. * ((w - 22.) / width.max(1.)).min(1.);
+            let mut offset = 0.;
+            if y == 12. {
+                use paint::Icon::*;
+                let icon = match s {
+                    "Home" => Home,
+                    "Flashcards" => Cards,
+                    "Quiz" => Quiz,
+                    _ => Book,
+                };
+                c.icon(
+                    icon,
+                    x + 18.,
+                    y + h / 2.,
+                    17.,
+                    if color == BUTTON { GREEN } else { BG },
+                );
+                offset = 10.;
+            }
+            let size = (if offset > 0. { 14.5 } else { 16. })
+                * ((w - 19. - 2. * offset) / width.max(1.)).min(1.);
             c.text(
                 s,
-                x + w / 2.,
+                x + w / 2. + offset,
                 y + h / 2.,
                 size,
                 if color == BUTTON { INK } else { BG },
@@ -873,7 +1114,7 @@ impl Study {
                 false,
             );
         };
-        btn("‹ Home", 12., 12., 102., 39., BUTTON);
+        btn("Home", 12., 12., 102., 39., BUTTON);
         btn(
             "Revision",
             125.,
@@ -1110,12 +1351,15 @@ mod tests {
                 .iter()
                 .position(|s| (s == &w[3]) == (i != 0))
                 .unwrap();
-            b.answer(n);
+            let x = 90 + 268 * (n as i32 % 2);
+            let y = 235 + 60 * (n as i32 / 2);
+            b.click(x, y);
+            assert_eq!(b.pick, Some(n));
             b.answer(n);
             b.click(55, 429);
             assert!(!b.practice);
             assert_eq!(b.page, b.deck[i].0);
-            b.click(320, 35);
+            b.click(287, 435);
             b.click(490, 430);
         }
         assert_eq!(b.missed.len(), 1);
@@ -1173,6 +1417,30 @@ mod tests {
             };
             study.home(bounds);
             assert!(!study.record);
+            HIT.set(Some((406, 35)));
+            study.poll(&r, &[]);
+            for i in 0..3 {
+                assert_eq!(study.tour, Some(i));
+                if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                    study
+                        .draw()
+                        .export(std::path::Path::new(&path).join(format!("tour-{i}.raw")))
+                        .unwrap();
+                }
+                KEY.set(13);
+                study.poll(&r, &[]);
+            }
+            assert_eq!(study.tour, None);
+            HIT.set(Some((406, 35)));
+            study.poll(&r, &[]);
+            KEY.set(39);
+            study.poll(&r, &[]);
+            KEY.set(37);
+            study.poll(&r, &[]);
+            assert_eq!(study.tour, Some(0));
+            HIT.set(Some((505, 30)));
+            study.poll(&r, &[]);
+            assert_eq!(study.tour, None);
             HIT.set(Some((499, 424)));
             study.poll(&r, &[]);
             assert!(study.record);

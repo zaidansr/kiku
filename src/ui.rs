@@ -18,17 +18,16 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-thread_local! {static CLICK:Cell<i32>=const{Cell::new(-1)}; static DRAG:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+thread_local! {static PRESSED:Cell<paint::Control>=const{Cell::new(paint::Control::None)};static CLICK:Cell<i32>=const{Cell::new(-1)}; static DRAG:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
 unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let x = l as i16 as i32;
     let y = (l >> 16) as i16 as i32;
     match msg {
         WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
+            PRESSED.set(paint::control(x));
             if paint::control(x) == paint::Control::Drag {
-                SetCapture(hwnd);
                 DRAG.set(Some((x, y)))
-            } else {
-                CLICK.set(x)
             }
             0
         }
@@ -50,7 +49,15 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             DRAG.set(None);
+            let pressed = PRESSED.replace(paint::Control::None);
             if msg == WM_LBUTTONUP {
+                if pressed != paint::Control::Drag
+                    && pressed != paint::Control::None
+                    && pressed == paint::control(x)
+                    && (0..paint::BAR_HEIGHT).contains(&y)
+                {
+                    CLICK.set(x)
+                }
                 ReleaseCapture();
             }
             0
@@ -147,7 +154,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     paint::init();
     let reader = Reader::open(&dir)?;
     let name = wide("KikuRustOverlay");
-    let title = wide("Kiku • Rust");
+    let report_layout = std::env::args().nth(1).as_deref() == Some("--check-layout");
+    let title = wide(if report_layout {
+        "Kiku • Layout check"
+    } else {
+        "Kiku • Rust"
+    });
     let existing = FindWindowW(name.as_ptr(), title.as_ptr());
     if !existing.is_null() {
         for class in ["KikuStudyWindow", "KikuTranscriptLibrary"] {
@@ -223,7 +235,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut level = 0.;
     let mut size = 23f32;
     let mut history: Vec<Row> = vec![];
-    let report_layout = std::env::args().nth(1).as_deref() == Some("--check-layout");
+
     let mut layout_log = String::new();
     if report_layout {
         history.push(("こんにちは".into(), String::new()));
@@ -254,7 +266,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     }
     let mut session_first = 0;
     if !overlay {
-        study.home(screen)
+        study.welcome(screen)
     }
     use paint::Control;
     let mut recorder = crate::transcripts::Recorder::default();
@@ -443,6 +455,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             shortcut,
                             times.label(),
                             confirmed,
+                            !review.as_ref().unwrap_or(&shown).0.is_empty(),
+                            review.is_some(),
                         )
                     }
                     match selected.unwrap_or(0) {
@@ -459,6 +473,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         1 => live.flip(),
                         2 => {
                             let row = review.as_ref().unwrap_or(&shown);
+                            if row.0.is_empty() {
+                                notice = Some((Instant::now(), "No caption".into()));
+                                dirty = true;
+                                continue;
+                            }
                             let words = reader.words(&row.0);
                             let line = |j: usize| {
                                 words
@@ -511,6 +530,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         match action {
             Action::Quit => break 'outer,
             Action::Launch => {
+                notice = None;
                 overlay = true;
                 shortcut = register_shortcut();
                 bar_hidden = false;
@@ -725,4 +745,20 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     DestroyWindow(sub);
     DestroyWindow(bar);
     Ok(())
+}
+
+#[test]
+fn toolbar_pointer_dispatch() {
+    unsafe {
+        for x in [185, 280, 362, 405, 437, 475, 543] {
+            let down = (27 << 16) + x;
+            handler(null_mut(), WM_LBUTTONDOWN, 0, down);
+            assert_eq!(CLICK.get(), -1);
+            handler(null_mut(), WM_LBUTTONUP, 0, down);
+            assert_eq!(CLICK.replace(-1), x as i32);
+            handler(null_mut(), WM_LBUTTONDOWN, 0, down);
+            handler(null_mut(), WM_LBUTTONUP, 0, 12);
+            assert_eq!(CLICK.get(), -1);
+        }
+    }
 }

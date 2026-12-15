@@ -47,7 +47,7 @@ Use minus and plus to resize text.
 Ctrl + Alt + K hides or restores the toolbar.
 The three-dot menu shows the alternative shortcut if necessary.
 Confirmed captions only reduces changing drafts.
-Stop ends listening. Close the bar to return Home. Close Home to exit.
+Stop ends listening. Choose Home on the bar to return. Close Home to exit.
 Delete the extracted folder to uninstall.
 
 Audio and translation are processed locally.
@@ -60,9 +60,10 @@ Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
 
-Kiku Windows Beta 5
+Kiku Windows Beta 6
 
 Open Start Kiku.cmd or app/kiku.exe to see Home.
+Finish or skip the introduction. Choose Quick tour on Home to replay it.
 Choose Launch bar, Flashcards, or Revision.
 
 Click Record on the bar to save confirmed captions as text. The number beside
@@ -75,7 +76,7 @@ Keep audio clips is separate and off by default. Enable it on Home before
 launching the bar. Audio on means clips are being saved.
 Kiku saves short clips for confirmed captions, including any other sound playing
 on the same device. Unrecognized speech and unfinished captions may be missed.
-Click Stop, then close the bar to return Home. This resets the recording switch.
+Choose Home on the bar to stop listening and return. This resets the recording switch.
 
 In Revision, use Saved to replay or delete a clip. Switch the source at the top
 left to cycle through available recordings, recent captions, and six samples.
