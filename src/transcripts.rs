@@ -457,7 +457,69 @@ impl Bookmarks {
     }
 }
 
+// Query text is local to the library. Only read the clipboard after Ctrl+V.
+unsafe fn pasted_text(hwnd: HWND) -> Vec<u16> {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    if OpenClipboard(hwnd) == 0 {
+        return vec![];
+    }
+    let mut out = vec![];
+    let handle = GetClipboardData(13);
+    if !handle.is_null() {
+        let n = (GlobalSize(handle) / 2).min(256);
+        let p = GlobalLock(handle);
+        if !p.is_null() {
+            out.extend(
+                std::slice::from_raw_parts(p.cast::<u16>(), n)
+                    .iter()
+                    .copied()
+                    .take_while(|v| *v != 0),
+            );
+            GlobalUnlock(handle);
+        }
+    }
+    CloseClipboard();
+    out
+}
+fn normalize(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'ァ'..='ヶ' => char::from_u32(c as u32 - 96).unwrap(),
+            'ō' => 'o',
+            'ū' => 'u',
+            'ā' => 'a',
+            'ē' => 'e',
+            'ī' => 'i',
+            _ => c,
+        })
+        .collect()
+}
+fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
+    let mut index = rows
+        .iter()
+        .map(|(jp, en)| format!("{}\t{}", normalize(jp), normalize(en)))
+        .collect::<Vec<_>>();
+    let mut current = 0;
+    for line in String::from_utf8_lossy(bytes).lines() {
+        if line.starts_with("English\t") {
+            current += 1;
+            continue;
+        }
+        if let Some((field, text)) = line.split_once('\t') {
+            if matches!(field, "Hiragana" | "Romaji" | "Word meanings") {
+                if let Some(row) = index.get_mut(current) {
+                    row.push('\t');
+                    row.push_str(&normalize(text))
+                }
+            }
+        }
+    }
+    index
+}
 struct Session {
+    search: Vec<String>,
     path: PathBuf,
     title: String,
     rows: Vec<Row>,
@@ -478,7 +540,13 @@ fn scan(root: &Path) -> Result<Vec<Session>> {
         }
         if let Ok(text) = fs::read(&path) {
             if let Ok((title, rows)) = parse(&text) {
-                sessions.push(Session { path, title, rows })
+                let search = search_index(&text, &rows);
+                sessions.push(Session {
+                    path,
+                    title,
+                    rows,
+                    search,
+                })
             }
         }
     }
@@ -488,6 +556,7 @@ fn scan(root: &Path) -> Result<Vec<Session>> {
 thread_local! {
  static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};
  static KEY:Cell<u32>=const{Cell::new(0)};
+ static INPUT:std::cell::RefCell<Vec<u16>>=const{std::cell::RefCell::new(Vec::new())};
 
 }
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -496,6 +565,10 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     match m {
         WM_CLOSE => {
             HIT.set(Some((35, 30)));
+            0
+        }
+        WM_CHAR => {
+            INPUT.with_borrow_mut(|buf| buf.push(w as u16));
             0
         }
         WM_KEYDOWN => {
@@ -524,6 +597,9 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 pub struct Library {
     hwnd: HWND,
     sessions: Vec<Session>,
+    query: String,
+    editing: bool,
+    visible: Vec<(usize, usize)>,
     page: usize,
     selected: usize,
     error: String,
@@ -557,15 +633,48 @@ impl Library {
         Ok(Self {
             hwnd,
             sessions: vec![],
+            query: String::new(),
+            editing: false,
+            visible: vec![],
             page: 0,
             selected: 0,
             error: String::new(),
             hover: None,
         })
     }
-    pub fn is_bookmarks(&self) -> bool {
-        self.sessions
+    fn refilter(&mut self) {
+        self.visible.clear();
+        let q = normalize(&self.query);
+        for (i, session) in self.sessions.iter().enumerate() {
+            if q.is_empty() {
+                self.visible.push((i, 0));
+                continue;
+            }
+            for (j, line) in session.search.iter().enumerate() {
+                if line.contains(&q) {
+                    self.visible.push((i, j));
+                }
+            }
+        }
+        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+        self.page = self.selected / 4;
+        self.hover = None;
+    }
+    pub fn matched_line(&self) -> usize {
+        self.visible.get(self.selected).map(|v| v.1).unwrap_or(0)
+    }
+    fn selected_session(&self) -> Option<&Session> {
+        self.visible
             .get(self.selected)
+            .and_then(|v| self.sessions.get(v.0))
+    }
+    fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.selected = 0;
+        self.refilter();
+    }
+    pub fn is_bookmarks(&self) -> bool {
+        self.selected_session()
             .is_some_and(|s| s.path.file_name().is_some_and(|name| name == BOOKMARKS))
     }
     fn refresh(&mut self) {
@@ -576,23 +685,22 @@ impl Library {
             }
             Err(e) => self.error = e.to_string(),
         }
-        self.selected = self.selected.min(self.sessions.len().saturating_sub(1));
-        self.page = self.page.min(self.pages() - 1)
+        self.refilter();
     }
     fn pages(&self) -> usize {
-        self.sessions.len().div_ceil(4).max(1)
+        self.visible.len().div_ceil(4).max(1)
     }
     fn hovered_row(&self, x: i32, y: i32) -> Option<usize> {
         if !(24..626).contains(&x) || !(126..446).contains(&y) || (y - 126) % 80 >= 72 {
             return None;
         }
         let index = self.page * 4 + ((y - 126) / 80) as usize;
-        (index < self.sessions.len() && index != self.selected).then_some(index)
+        (index < self.visible.len() && index != self.selected).then_some(index)
     }
     pub unsafe fn open(&mut self, area: RECT) {
         self.hover = None;
-        self.page = 0;
-        self.selected = 0;
+        self.editing = false;
+        INPUT.with_borrow_mut(|v| v.clear());
         self.refresh();
         self.draw().show(
             self.hwnd,
@@ -618,9 +726,59 @@ impl Library {
         };
         let mut changed = self.hover != hover;
         self.hover = hover;
-        let key = KEY.replace(0);
+        let mut key = KEY.replace(0);
         let hit = HIT.take();
+        let before = self.query.clone();
+        let input = INPUT.with_borrow_mut(std::mem::take);
+        for decoded in char::decode_utf16(input).flatten() {
+            match decoded {
+                '\u{6}' => self.editing = true,
+                '\u{8}' => {
+                    self.query.pop();
+                    self.editing = true;
+                }
+                '\u{16}' => {
+                    self.editing = true;
+                    for ch in char::decode_utf16(pasted_text(self.hwnd))
+                        .flatten()
+                        .filter(|ch| !ch.is_control())
+                    {
+                        if self.query.chars().count() >= 96 {
+                            break;
+                        }
+                        self.query.push(ch);
+                    }
+                }
+                c if !c.is_control() && self.query.chars().count() < 96 => {
+                    self.editing = true;
+                    self.query.push(c);
+                }
+                _ => {}
+            }
+            changed = true;
+        }
+        if let Some((x, y)) = hit {
+            self.editing = (205..521).contains(&x) && (69..110).contains(&y);
+            if self.editing && x >= 485 {
+                self.query.clear();
+            }
+            changed = true;
+        }
+        if key == 27 && (self.editing || !self.query.is_empty()) {
+            self.editing = false;
+            self.query.clear();
+            key = 0;
+            changed = true;
+        }
+        if self.query != before {
+            let query = std::mem::take(&mut self.query);
+            self.set_query(query);
+            changed = true;
+        }
+
         if key == 27 || hit.is_some_and(|(x, y)| y < 61 && (x < 105 || x > 590)) {
+            self.set_query(String::new());
+            self.editing = false;
             ShowWindow(self.hwnd, SW_HIDE);
             return Some(vec![]);
         }
@@ -639,7 +797,7 @@ impl Library {
             self.page = self.selected / 4;
             changed = true
         }
-        if key == 40 && self.selected + 1 < self.sessions.len() {
+        if key == 40 && self.selected + 1 < self.visible.len() {
             self.selected += 1;
             self.page = self.selected / 4;
             changed = true
@@ -651,7 +809,7 @@ impl Library {
             }
             for i in 0..4 {
                 let n = self.page * 4 + i;
-                if n < self.sessions.len()
+                if n < self.visible.len()
                     && (24..626).contains(&x)
                     && (126 + i as i32 * 80..198 + i as i32 * 80).contains(&y)
                 {
@@ -673,9 +831,17 @@ impl Library {
         let open = key == 13
             || hit.is_some_and(|(x, y)| (468..508).contains(&y) && (24..264).contains(&x));
         let view = hit.is_some_and(|(x, y)| (468..508).contains(&y) && (280..450).contains(&x));
-        let delete = key == 46
-            || hit.is_some_and(|(x, y)| (468..508).contains(&y) && (467..626).contains(&x));
-        if let Some(session) = self.sessions.get(self.selected) {
+        let right = hit.is_some_and(|(x, y)| (468..508).contains(&y) && (467..626).contains(&x));
+        let delete = self.query.is_empty() && ((key == 46 && !self.editing) || right);
+        if right && !self.query.is_empty() {
+            self.set_query(String::new());
+            changed = true;
+        }
+        if let Some(session) = self
+            .visible
+            .get(self.selected)
+            .and_then(|v| self.sessions.get(v.0))
+        {
             if open && !session.rows.is_empty() {
                 let rows = session.rows.clone();
                 ShowWindow(self.hwnd, SW_HIDE);
@@ -733,7 +899,48 @@ impl Library {
         c.rounded(24., 61., 602., 1., 0.5, LINE);
         c.left("Transcripts", 24., 94., 29., INK, true);
         c.text("Refresh", 579., 95., 13., TEAL, true, false);
-        let text = if self.error.is_empty() {
+        c.rounded(
+            205.,
+            70.,
+            315.,
+            38.,
+            11.,
+            if self.editing { TEAL } else { 0xffdce5e1 },
+        );
+        c.rounded(206., 71., 313., 36., 10., 0xffffffff);
+        c.icon(paint::Icon::Search, 224., 89., 17., TEAL);
+        if self.query.is_empty() {
+            c.left(
+                if self.editing {
+                    "Type or paste a phrase"
+                } else {
+                    "Search captions     Ctrl + F"
+                },
+                242.,
+                89.,
+                13.,
+                DIM,
+                false,
+            );
+        } else {
+            let mut text = self.query.as_str();
+            while !text.is_empty() && c.text(text, 0., 0., 14., 0, false, true) > 235. {
+                text = &text[text.chars().next().unwrap().len_utf8()..];
+            }
+            let w = c.text(text, 0., 0., 14., 0, false, true);
+            c.text(text, 242. + w / 2., 89., 14., INK, false, true);
+            if self.editing {
+                c.rounded(245. + w, 80., 1.5, 18., 0.5, TEAL)
+            }
+            c.text("×", 502., 89., 19., DIM, false, false);
+        }
+        let text = if self.error.is_empty() && !self.query.is_empty() {
+            format!(
+                "{} match{}",
+                self.visible.len(),
+                if self.visible.len() == 1 { "" } else { "es" }
+            )
+        } else if self.error.is_empty() {
             format!(
                 "{} saved session{} · Stored only on this PC",
                 self.sessions.len(),
@@ -743,7 +950,18 @@ impl Library {
             "Unable to update the library. Check your storage permissions.".into()
         };
         c.left(&text, 25., 114., 12., DIM, false);
-        if self.sessions.is_empty() {
+        if self.visible.is_empty() && !self.query.is_empty() {
+            c.text("No matching captions", 325., 260., 24., INK, true, false);
+            c.text(
+                "Try a shorter word or clear the search with Esc.",
+                325.,
+                302.,
+                15.,
+                DIM,
+                false,
+                false,
+            );
+        } else if self.sessions.is_empty() {
             c.rounded(248., 191., 154., 117., 23., 0xffe8eeeb);
             for i in 0..4 {
                 c.rounded(
@@ -774,7 +992,9 @@ impl Library {
                 false,
             );
         } else {
-            for (i, s) in self.sessions.iter().skip(self.page * 4).take(4).enumerate() {
+            for (i, &(session, line)) in self.visible.iter().skip(self.page * 4).take(4).enumerate()
+            {
+                let s = &self.sessions[session];
                 let y = 126. + 80. * i as f32;
                 let selected = self.page * 4 + i == self.selected;
                 let hovered = self.hover == Some(self.page * 4 + i);
@@ -815,7 +1035,15 @@ impl Library {
                     }
                 }
                 c.left(&s.title.replace('.', ":"), 89., y + 26., 16., INK, true);
-                let preview = if s.rows.is_empty() {
+                let preview = if !self.query.is_empty() {
+                    let row = &s.rows[line];
+                    format!(
+                        "#{}  ·  {}    {}",
+                        line + 1,
+                        row.0.chars().take(21).collect::<String>(),
+                        row.1.chars().take(35).collect::<String>()
+                    )
+                } else if s.rows.is_empty() {
                     "No confirmed captions captured".into()
                 } else {
                     format!(
@@ -836,10 +1064,7 @@ impl Library {
                     true,
                 );
             }
-            let ready = self
-                .sessions
-                .get(self.selected)
-                .is_some_and(|s| !s.rows.is_empty());
+            let ready = self.selected_session().is_some_and(|s| !s.rows.is_empty());
             button(
                 &c,
                 "Open for revision",
@@ -860,7 +1085,11 @@ impl Library {
                 0xffe8eeea,
                 INK,
             );
-            button(&c, "Delete", 467., 468., 159., 40., 0xfff1e7e4, 0xffb33d31);
+            if self.query.is_empty() {
+                button(&c, "Delete", 467., 468., 159., 40., 0xfff1e7e4, 0xffb33d31);
+            } else {
+                button(&c, "Clear search", 467., 468., 159., 40., 0xffe8eeea, INK);
+            }
         }
         if self.page > 0 {
             c.left("← Previous", 26., 535., 14., INK, true)
@@ -1062,15 +1291,29 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
     #[test]
+    fn search_handles_kana_romaji_and_late_english() {
+        let bytes="Kiku transcript\nSession\tTest\nJapanese\t電車\nHiragana\tでん しゃ\nRomaji\tDEN SHA\nWord meanings\ttrain\nEnglish\told text\nEnglish update\t0\tCatch the railway\nJapanese\t海\nEnglish\tsea\n".as_bytes();
+        let (_, rows) = parse(bytes).unwrap();
+        let index = search_index(bytes, &rows);
+        for q in ["電車", "デンシャ", "でんしゃ", "Densha", "TrAiN", "Railway"] {
+            assert!(index[0].contains(&normalize(q)));
+            assert!(!index[1].contains(&normalize(q)));
+        }
+        assert!(!index[0].contains("oldtext"));
+        assert_eq!(normalize("NOrō"), "noro");
+    }
+    #[test]
     fn library_render() {
         unsafe {
             paint::init();
             let mut lib = Library::new().unwrap();
             lib.sessions = vec![Session {
+                search: vec!["海がきれい\tumi".into()],
                 path: PathBuf::from("sample.txt"),
                 title: "2026-12-15  20.30.00".into(),
                 rows: vec![("海がきれい".into(), "The sea is beautiful.".into())],
             }];
+            lib.refilter();
             if let Ok(p) = std::env::var("KIKU_STUDY_PREVIEW") {
                 lib.draw()
                     .export(Path::new(&p).join("transcripts.raw"))

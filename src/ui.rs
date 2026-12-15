@@ -518,7 +518,13 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             if rows.is_empty() {
                 action = Action::Home
             } else {
-                study.open_transcript(&reader, &rows, area(bar), library.is_bookmarks())
+                study.open_transcript(
+                    &reader,
+                    &rows,
+                    area(bar),
+                    library.is_bookmarks(),
+                    library.matched_line(),
+                )
             }
         }
         let selected = menu.poll();

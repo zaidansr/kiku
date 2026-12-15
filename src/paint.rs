@@ -278,6 +278,7 @@ impl Drop for Canvas {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Search,
     Home,
     Audio,
     Book,
@@ -314,6 +315,10 @@ impl Canvas {
             GdipDrawEllipse(self.g, pen, x - 8. * k, y - 8. * k, 16. * k, 16. * k);
         };
         match icon {
+            Search => {
+                GdipDrawEllipse(self.g, pen, x - 8. * k, y - 8. * k, 12. * k, 12. * k);
+                line(&[(3, 3), (9, 9)]);
+            }
             Home => {
                 line(&[(-9, 0), (0, -8), (9, 0)]);
                 line(&[

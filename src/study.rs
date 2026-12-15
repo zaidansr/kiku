@@ -331,6 +331,7 @@ impl Study {
         rows: &[Row],
         area: RECT,
         bookmarks: bool,
+        matched: usize,
     ) {
         self.archive.stop();
         self.home_view = false;
@@ -339,6 +340,11 @@ impl Study {
         self.load(r, &reversed, false);
         self.transcript = true;
         self.bookmarks = bookmarks;
+        self.book.page = self
+            .links
+            .iter()
+            .position(|&i| i == rows.len().saturating_sub(matched + 1))
+            .unwrap_or(0);
         self.library = false;
         self.book.practice = false;
         let x = area.left + (area.right - area.left - W).max(0) / 2;
@@ -1559,6 +1565,7 @@ mod tests {
                 &[("海".into(), "sea".into()), ("駅".into(), "station".into())],
                 bounds,
                 false,
+                0,
             );
             assert!(study.transcript);
             assert_eq!(study.book.lines[0].0[0][0], "海");
