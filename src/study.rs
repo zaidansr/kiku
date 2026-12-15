@@ -320,6 +320,14 @@ fn movement_only_repaints_on_control_boundaries() {
     }
     assert_eq!(paints, 3);
 }
+#[derive(Clone, Copy, Debug)]
+struct PageLink {
+    source: usize,
+    phrase: usize,
+    first: usize,
+    parts: usize,
+}
+
 pub struct Study {
     hwnd: HWND,
     pub archive: crate::archive::Archive,
@@ -332,7 +340,7 @@ pub struct Study {
     transcript: bool,
     bookmarks: bool,
     ready_bookmarks: Option<usize>,
-    links: Vec<usize>,
+    links: Vec<PageLink>,
     book: Book,
     sample: bool,
     source: Vec<Row>,
@@ -381,7 +389,7 @@ impl Study {
         self.book.page = self
             .links
             .iter()
-            .position(|&i| i == rows.len().saturating_sub(matched + 1))
+            .position(|link| link.source == rows.len().saturating_sub(matched + 1))
             .unwrap_or(0);
         self.library = false;
         self.book.practice = false;
@@ -789,6 +797,16 @@ impl Study {
         );
         c
     }
+    // After removing a whole phrase, advance to the next phrase or
+    // return to the start of the last remaining one.
+    fn after_removal(&mut self, first: usize) {
+        self.book.page = self
+            .links
+            .get(first)
+            .or_else(|| self.links.last())
+            .map_or(0, |link| link.first);
+    }
+
     fn saved(&mut self, r: &Reader) {
         let rows: Vec<_> = self
             .archive
@@ -1044,10 +1062,22 @@ impl Study {
         self.sample = sample || history.is_empty();
         let mut lines = vec![];
         if !self.sample {
+            let mut phrase = 0;
             for (index, (jp, en)) in history.iter().enumerate().rev() {
                 let ws = r.words(jp);
-                for group in ws.chunks(6) {
-                    self.links.push(index);
+                if ws.is_empty() {
+                    continue;
+                }
+                phrase += 1;
+                let groups = ws.chunks(6);
+                let link = PageLink {
+                    source: index,
+                    phrase,
+                    first: lines.len(),
+                    parts: groups.len(),
+                };
+                for group in groups {
+                    self.links.push(link);
                     lines.push((group.to_vec(), en.clone()))
                 }
             }
@@ -1234,14 +1264,14 @@ impl Study {
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
             ) == IDYES
             {
-                let jp = &self.source[self.links[self.book.page]].0;
+                let jp = &self.source[self.links[self.book.page].source].0;
                 match crate::transcripts::Bookmarks::remove(jp, r) {
                     Ok(rows) if rows.is_empty() => {
                         self.hide_window();
                         return Action::Transcripts;
                     }
                     Ok(mut rows) => {
-                        let page = self.book.page;
+                        let page = self.links[self.book.page].first;
                         rows.reverse();
                         self.load(r, &rows, false);
                         self.bookmarks = true;
@@ -1249,7 +1279,7 @@ impl Study {
                             self.load_schedule();
                         }
                         self.transcript = true;
-                        self.book.page = page.min(self.book.lines.len() - 1);
+                        self.after_removal(page);
                     }
                     Err(e) => crate::ui::error(&format!("Could not remove the phrase. {e}")),
                 }
@@ -1276,7 +1306,7 @@ impl Study {
             && (65..104).contains(&y)
             && (190..385).contains(&x)
         {
-            let index = self.links[self.book.page];
+            let index = self.links[self.book.page].source;
             if x < 288 {
                 if let Err(e) = self.archive.play(index) {
                     crate::ui::error(&e.to_string())
@@ -1289,11 +1319,11 @@ impl Study {
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
                 ) == IDYES
             {
-                let old = self.book.page;
+                let old = self.links[self.book.page].first;
                 match self.archive.delete(index) {
                     Ok(()) => {
                         self.saved(r);
-                        self.book.page = old.min(self.book.lines.len() - 1)
+                        self.after_removal(old)
                     }
                     Err(e) => crate::ui::error(&e.to_string()),
                 }
@@ -1445,22 +1475,67 @@ impl Study {
                 btn("Replay", 190., 65., 98., 38., GREEN);
                 btn("Delete", 297., 65., 88., 38., BUTTON);
             }
+            let link = self.links.get(b.page);
+            let (phrase, total) = match (link, self.links.last()) {
+                (Some(current), Some(last)) => (current.phrase, last.phrase),
+                _ => (b.page + 1, b.lines.len()),
+            };
+            let split = link.filter(|l| l.parts > 1);
             label(
-                &format!("Phrase {} of {}", b.page + 1, b.lines.len()),
+                &format!("Phrase {phrase} of {total}"),
                 474.,
-                84.,
+                if split.is_some() { 74. } else { 84. },
                 16.,
                 DIM,
                 156.,
             );
+            if let Some(l) = split {
+                label(
+                    &format!("Part {} of {}", b.page - l.first + 1, l.parts),
+                    474.,
+                    95.,
+                    14.,
+                    GREEN,
+                    156.,
+                );
+            }
             let (ws, en) = &b.lines[b.page];
-            let (card, _) = paint::themed_captions(ws, en, 520, 22., true);
+            let full;
+            let english = if split.is_some() && !en.trim().is_empty() {
+                full = format!("Full phrase  ·  {en}");
+                &full
+            } else {
+                en
+            };
+            let (card, _) = paint::themed_captions(ws, english, 520, 22., true);
             c.rounded(18., 116., 538., 282., 16., 0xffdfe6e0);
             c.rounded(19., 117., 536., 280., 15., 0xffffffff);
             c.study_card(&card);
-            btn("Previous", 22., 411., 145., 50., BUTTON);
+            btn(
+                if split.is_some_and(|l| b.page > l.first) {
+                    "Previous part"
+                } else {
+                    "Previous"
+                },
+                22.,
+                411.,
+                145.,
+                50.,
+                BUTTON,
+            );
             btn("Quiz", 200., 411., 174., 50., GREEN);
-            btn("Next", 407., 411., 145., 50., BUTTON);
+            btn(
+                if split.is_some_and(|l| b.page + 1 < l.first + l.parts) {
+                    "Next part"
+                } else {
+                    "Next"
+                },
+                407.,
+                411.,
+                145.,
+                50.,
+                BUTTON,
+            );
         } else {
             btn(
                 if b.kana {
@@ -1735,6 +1810,48 @@ mod tests {
                 .unwrap();
             let mut study = Study::new().unwrap();
             study.archive = Default::default();
+            let long: Row = (
+                "今日は友達と一緒に電車に乗って海を見に行きました".into(),
+                "Today I took the train with my friends to see the sea.".into(),
+            );
+            let short: Row = ("駅".into(), "Station".into());
+            let rows = vec![long.clone(), short.clone(), long.clone(), long.clone()];
+            study.load(&r, &rows, false);
+            let n = study.links[0].parts;
+            assert!(n >= 3);
+            assert_eq!(study.links[n].phrase, 2);
+            assert_eq!(study.links[n].source, 2);
+            assert_eq!(study.links[n * 2].parts, 1);
+            assert_eq!(study.links.last().unwrap().phrase, 4);
+            study.book.page = 1;
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("multi.raw"))
+                    .unwrap();
+            }
+            for (index, expected) in [(3, 0), (2, n), (0, n * 2)] {
+                study.load(&r, &rows, false);
+                let first = study
+                    .links
+                    .iter()
+                    .rev()
+                    .find(|l| l.source == index)
+                    .unwrap()
+                    .first;
+                let mut remaining = rows.clone();
+                remaining.remove(index);
+                study.load(&r, &remaining, false);
+                study.after_removal(first);
+                assert_eq!(study.book.page, expected);
+            }
+            study.load(&r, &[long.clone(), long], false);
+            study.after_removal(n * 2);
+            assert_eq!(study.book.page, n);
+            study.load(&r, &[], true);
+            study.after_removal(0);
+            assert_eq!(study.book.page, 0);
+
             let testfile = std::env::temp_dir().join(format!(
                 "kiku-silent-{}-{}.kiku",
                 std::process::id(),
@@ -1754,7 +1871,7 @@ mod tests {
             study.archive.clips.push((testfile, testrow));
             study.saved(&r);
             assert!(study.library);
-            assert_eq!(study.links[0], 0);
+            assert_eq!(study.links[0].source, 0);
             assert_eq!(study.book.lines[0].1, "Let's take the train.");
             if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
                 paint::toolbar("Ready", false, false, 0.)
