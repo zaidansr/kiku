@@ -67,15 +67,19 @@ fn samples() -> Vec<Phrase> {
     .collect()
 }
 fn shuffle<T>(items: &mut [T]) {
+    shuffle_prefix(items, items.len())
+}
+// Partial Fisher-Yates: a uniform sample without copying the entire pool.
+fn shuffle_prefix<T>(items: &mut [T], count: usize) {
     let mut seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    for i in (1..items.len()).rev() {
+    for i in 0..count.min(items.len().saturating_sub(1)) {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
-        items.swap(i, seed as usize % (i + 1))
+        items.swap(i, i + seed as usize % (items.len() - i))
     }
 }
 #[derive(Default)]
@@ -91,6 +95,10 @@ struct Book {
     deck: Vec<(usize, Word)>,
     pos: usize,
     missed: Vec<(usize, Word)>,
+    card_deck: bool,
+    // Rows are immutable until the Book is replaced. Store one location per
+    // distinct answer, separately for readings and meanings.
+    pools: [Vec<(usize, usize)>; 2],
     choices: Vec<String>,
     pick: Option<usize>,
 }
@@ -127,6 +135,15 @@ impl Book {
             3
         }
     }
+    fn enter_quiz(&mut self) {
+        self.practice = true;
+        self.quiz_context = false;
+        if self.card_deck {
+            self.restart(false);
+        } else if self.choices.is_empty() && self.pos < self.deck.len() {
+            self.prepare();
+        }
+    }
     fn restart(&mut self, retry: bool) {
         self.build_deck(retry, false);
     }
@@ -136,29 +153,42 @@ impl Book {
     fn build_deck(&mut self, retry: bool, cards: bool) {
         self.card_context = false;
         self.quiz_context = false;
+        self.card_deck = cards;
         let f = self.field();
         let mut seen = HashSet::new();
-        self.deck = if retry {
-            std::mem::take(&mut self.missed)
+        if retry {
+            self.deck = std::mem::take(&mut self.missed);
+            shuffle(&mut self.deck);
         } else {
-            self.lines
+            let mut candidates: Vec<_> = self
+                .lines
                 .iter()
                 .enumerate()
                 .flat_map(|(i, (ws, _))| ws.iter().map(move |w| (i, w)))
                 .filter(|(_, w)| eligible(w, f) && seen.insert((&w[0], &w[1])))
+                .collect();
+            // Scheduled reviews need the whole set for due counts and ranking.
+            // Otherwise select before cloning to bound allocations on long sessions.
+            let plan = self.schedule.as_ref().filter(|_| cards);
+            let limit = if plan.is_some() { candidates.len() } else { 15 };
+            shuffle_prefix(&mut candidates, limit);
+            self.deck = candidates
+                .into_iter()
+                .take(limit)
                 .map(|(i, w)| (i, w.clone()))
-                .collect()
-        };
-        shuffle(&mut self.deck);
-        if cards && !retry {
-            if let Some(plan) = &self.schedule {
+                .collect();
+            if let Some(plan) = plan {
                 self.due = plan.order(&mut self.deck, crate::schedule::now());
+                self.deck.truncate(15);
             }
         }
-        self.deck.truncate(15);
         self.pos = 0;
         self.missed.clear();
-        self.prepare()
+        self.pick = None;
+        self.choices.clear();
+        if !cards && self.practice {
+            self.prepare();
+        }
     }
     fn prepare(&mut self) {
         self.pick = None;
@@ -167,27 +197,46 @@ impl Book {
             return;
         };
         let f = self.field();
-        let mut choices = vec![word[f].clone()];
-        let mut pool: Vec<_> = self
-            .lines
-            .iter()
-            .flat_map(|(ws, _)| ws.iter().map(|w| w[f].clone()))
-            .collect();
-        shuffle(&mut pool);
-        for other in pool.into_iter().chain(
-            samples()
-                .into_iter()
-                .flat_map(|(ws, _)| ws.into_iter().map(move |w| w[f].clone())),
-        ) {
-            if !other.is_empty() && !choices.contains(&other) {
-                choices.push(other)
+        let pool = &mut self.pools[usize::from(self.kana)];
+        if pool.is_empty() {
+            let mut seen = HashSet::new();
+            for (page, (words, _)) in self.lines.iter().enumerate() {
+                for (index, other) in words.iter().enumerate() {
+                    let value = other[f].as_str();
+                    if !value.trim().is_empty() && seen.insert(value) {
+                        pool.push((page, index));
+                    }
+                }
             }
-            if choices.len() == 4 {
+        }
+        self.choices.push(word[f].clone());
+        // With distinct candidates, at most one of the first four is the answer.
+        shuffle_prefix(pool, 4);
+        for &(page, index) in pool.iter().take(4) {
+            let candidate = &self.lines[page].0[index][f];
+            if candidate != &word[f] {
+                self.choices.push(candidate.clone());
+            }
+            if self.choices.len() == 4 {
                 break;
             }
         }
-        shuffle(&mut choices);
-        self.choices = choices;
+        if self.choices.len() < 4 {
+            let mut extras = samples()
+                .into_iter()
+                .flat_map(|(words, _)| words)
+                .collect::<Vec<_>>();
+            shuffle(&mut extras);
+            for other in extras {
+                if !self.choices.contains(&other[f]) {
+                    self.choices.push(other[f].clone());
+                }
+                if self.choices.len() == 4 {
+                    break;
+                }
+            }
+        }
+        shuffle(&mut self.choices);
     }
     fn answer(&mut self, n: usize) {
         if self.pick.is_some() || n >= self.choices.len() {
@@ -231,8 +280,7 @@ impl Book {
                     self.page = (self.page + 1) % self.lines.len()
                 }
                 if (200..374).contains(&x) {
-                    self.quiz_context = false;
-                    self.practice = true
+                    self.enter_quiz()
                 }
             }
             return;
@@ -1202,7 +1250,6 @@ impl Study {
                     b.missed.push(b.deck[b.pos].clone())
                 }
                 b.pos += 1;
-                b.prepare();
                 self.revealed = false;
             }
         }
@@ -1287,10 +1334,10 @@ impl Study {
         }
         self.book = Book {
             lines,
-            practice: self.book.practice,
+            practice: self.book.practice && !self.cards_view,
             ..Default::default()
         };
-        self.book.restart(false)
+        self.book.build_deck(false, self.cards_view)
     }
     pub unsafe fn open(&mut self, r: &Reader, history: &[Row], practice: bool, area: RECT) {
         self.home_view = false;
@@ -1306,7 +1353,11 @@ impl Study {
         }
         self.book.card_context = false;
         self.book.quiz_context = false;
-        self.book.practice = practice;
+        if practice {
+            self.book.enter_quiz();
+        } else {
+            self.book.practice = false;
+        }
         let x = area.left + (area.right - area.left - W).max(0) / 2;
         let y = area.top + (area.bottom - area.top - H).max(0) / 2;
         self.draw().show(self.hwnd, x, y);
@@ -1460,12 +1511,8 @@ impl Study {
                 self.return_to_card()
             }
             if (373..480).contains(&x) {
-                if self.cards_view || self.book.card_context {
-                    self.book.restart(false)
-                }
                 self.cards_view = false;
-                self.book.quiz_context = false;
-                self.book.practice = true
+                self.book.enter_quiz()
             }
         } else if self.book.card_context && (411..461).contains(&y) && (200..374).contains(&x) {
             self.return_to_card()
@@ -2092,6 +2139,85 @@ mod tests {
         assert!(b.quiz_key(0x52).is_none());
         tap(&mut b, 0x4e);
         assert_eq!(b.deck.len(), 15);
+    }
+    #[test]
+    #[ignore = "Synthetic large-session quiz timing"]
+    fn quiz_throughput() {
+        let mut b = Book {
+            lines: samples().into_iter().cycle().take(12000).collect(),
+            practice: true,
+            ..Default::default()
+        };
+        let mut build = vec![];
+        let mut question = vec![];
+        for _ in 0..9 {
+            b.pools = Default::default();
+            let start = std::time::Instant::now();
+            b.restart(false);
+            build.push(start.elapsed().as_micros());
+            let start = std::time::Instant::now();
+            for i in 1..15 {
+                b.pos = i;
+                b.prepare();
+                std::hint::black_box(&b.choices);
+                assert_eq!(b.choices.len(), 4);
+            }
+            question.push(start.elapsed().as_nanos() / 14);
+        }
+        build.sort_unstable();
+        question.sort_unstable();
+        println!(
+            "QUIZ 12000 phrases first question {}us subsequent {}ns",
+            build[4], question[4]
+        );
+    }
+    #[test]
+    fn quiz_pool_reuses_unique_answers_across_modes() {
+        let mut b = Book {
+            lines: samples().into_iter().cycle().take(300).collect(),
+            ..Default::default()
+        };
+        b.restart_cards(false);
+        assert!(b.choices.is_empty() && b.pools.iter().all(Vec::is_empty));
+        b.missed.push(b.deck[0].clone());
+        b.pos = 1;
+        b.click(287, 435);
+        assert!(b.practice && !b.card_deck && b.missed.is_empty());
+        assert_eq!(b.pos, 0);
+        for kana in [false, true, false] {
+            b.kana = kana;
+            b.restart(false);
+            let f = b.field();
+            let unique: HashSet<_> = b
+                .lines
+                .iter()
+                .flat_map(|(ws, _)| ws)
+                .map(|w| w[f].as_str())
+                .collect();
+            let count = unique.len();
+            assert_eq!(b.pools[usize::from(kana)].len(), count);
+            for i in 0..b.deck.len() {
+                b.pos = i;
+                b.prepare();
+                assert_eq!(b.choices.iter().collect::<HashSet<_>>().len(), 4);
+                assert!(b.choices.contains(&b.deck[i].1[f]));
+                assert!(b
+                    .choices
+                    .iter()
+                    .all(|s| b.lines.iter().any(|(ws, _)| ws.iter().any(|w| w[f] == *s))));
+            }
+        }
+        let mut single = Book {
+            lines: vec![(vec![samples()[0].0[0].clone(); 6], String::new())],
+            practice: true,
+            ..Default::default()
+        };
+        for kana in [false, true] {
+            single.kana = kana;
+            single.restart(false);
+            assert_eq!(single.choices.iter().collect::<HashSet<_>>().len(), 4);
+            assert!(single.choices.contains(&single.deck[0].1[single.field()]));
+        }
     }
     #[test]
     fn practice_round() {
