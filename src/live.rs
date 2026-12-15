@@ -21,6 +21,7 @@ pub enum Event {
     TranslationUnavailable(usize),
 }
 pub struct Timing {
+    pub audio: Vec<f32>,
     pub due: Instant,
     pub queued: Instant,
     pub started: Instant,
@@ -223,7 +224,8 @@ impl Live {
                 let started = Instant::now();
                 match draft.recognize(&mut m, &x, end) {
                     Ok(line) => {
-                        let timing = Timing {
+                        let mut timing = Timing {
+                            audio: Vec::new(),
                             due,
                             queued,
                             started,
@@ -276,6 +278,9 @@ impl Live {
                             && (end || likely_end))
                             .then(|| line.clone());
                         if end || !line.is_empty() {
+                            if end {
+                                timing.audio = x;
+                            }
                             let _ = send.send(Event::Caption(id, line, end, immediate, timing));
                             wake();
                         }

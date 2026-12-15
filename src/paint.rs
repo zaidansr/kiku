@@ -50,14 +50,37 @@ pub unsafe fn init() {
     assert_eq!(GdiplusStartup(&mut token, &opts, null_mut()), 0);
 }
 impl Canvas {
-    pub unsafe fn background(&self, color:u32) {
+    pub unsafe fn rounded(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        let mut p = null_mut();
+        GdipCreatePath(FillModeWinding, &mut p);
+        let d = 2. * r;
+        for (a, b, t) in [
+            (x, y, 180.),
+            (x + w - d, y, 270.),
+            (x + w - d, y + h - d, 0.),
+            (x, y + h - d, 90.),
+        ] {
+            GdipAddPathArc(p, a, b, d, d, t, 90.);
+        }
+        GdipClosePathFigure(p);
+        self.fill(p, color);
+        GdipDeletePath(p);
+    }
+    pub unsafe fn background(&self, color: u32) {
         GdipGraphicsClear(self.g, color);
     }
-    pub unsafe fn study_card(&self, card:&Canvas) {
+    pub unsafe fn study_card(&self, card: &Canvas) {
         GdipFlush(card.g, 1);
         let height = card.h.min(277);
         let width = card.w * height / card.h;
-        GdipDrawImageRectI(self.g, card.b.cast(), (self.w-width)/2, 257-height/2, width, height);
+        GdipDrawImageRectI(
+            self.g,
+            card.b.cast(),
+            (self.w - width) / 2,
+            257 - height / 2,
+            width,
+            height,
+        );
     }
     pub unsafe fn new(w: i32, h: i32) -> Self {
         let dc = CreateCompatibleDC(null_mut());

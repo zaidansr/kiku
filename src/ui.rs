@@ -157,8 +157,9 @@ unsafe fn options(
         if confirmed { MF_CHECKED } else { 0 },
         "Confirmed captions only",
     );
-    add(200, 0, "Read");
-    add(201, 0, "Practice");
+    add(202, 0, "Home");
+    add(200, 0, "Revision");
+    add(201, 0, "Quiz");
     add(2, 0, "Copy caption");
     add(3, 0, "Return to live captions");
     if let Some(keys) = shortcut {
@@ -202,7 +203,15 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let title = wide("Kiku • Rust");
     let existing = FindWindowW(name.as_ptr(), title.as_ptr());
     if !existing.is_null() {
-        SetForegroundWindow(existing);
+        let home = FindWindowW(wide("KikuStudyWindow").as_ptr(), null());
+        if !home.is_null() && IsWindowVisible(home) != 0 {
+            if IsIconic(home) != 0 {
+                ShowWindow(home, SW_RESTORE);
+            }
+            SetForegroundWindow(home);
+        } else {
+            PostMessageW(existing, WM_APP + 33, 0, 0);
+        }
         return Ok(());
     }
     let mut wc: WNDCLASSW = zeroed();
@@ -234,14 +243,17 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         !bar.is_null() && !sub.is_null() && !recent.is_null(),
         "Failed to create overlay"
     );
-    let shortcut = [
-        (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+K"),
-        (MOD_ALT | MOD_SHIFT, "Alt+Shift+K"),
-    ]
-    .into_iter()
-    .find_map(|(mods, label)| {
-        (RegisterHotKey(bar, 1, mods | MOD_NOREPEAT, b'K' as u32) != 0).then_some(label)
-    });
+    let register_shortcut = || {
+        [
+            (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+K"),
+            (MOD_ALT | MOD_SHIFT, "Alt+Shift+K"),
+        ]
+        .into_iter()
+        .find_map(|(mods, label)| {
+            (RegisterHotKey(bar, 1, mods | MOD_NOREPEAT, b'K' as u32) != 0).then_some(label)
+        })
+    };
+    let mut shortcut = None;
     let mut bar_hidden = false;
     let screen = area(bar);
     let mut bx = (screen.right + screen.left - WIDTH) / 2;
@@ -286,13 +298,26 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut times = UpdateTimes::default();
     let mut confirmed = false;
     let mut study = crate::study::Study::new()?;
+    let mut overlay = report_layout;
+    if overlay {
+        shortcut = register_shortcut();
+    }
+    let mut session_first = 0;
+    if !overlay {
+        study.home(screen)
+    }
     'outer: loop {
         let mut caption_input = None;
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
                 break 'outer;
             }
-            if msg.message == WM_HOTKEY && msg.wParam == 1 {
+            if msg.message == WM_APP + 33 && overlay {
+                bar_hidden = false;
+                dirty = true;
+                continue;
+            }
+            if overlay && msg.message == WM_HOTKEY && msg.wParam == 1 {
                 bar_hidden = !bar_hidden;
                 if bar_hidden {
                     ShowWindow(bar, SW_HIDE);
@@ -314,9 +339,6 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     live.stop();
                     error(&s);
                     dirty = true;
-                    if n == 0 {
-                        break 'outer;
-                    }
                 }
                 Event::Level(n, v) if n == id => {
                     if (v - level).abs() > 0.04 {
@@ -339,6 +361,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     last = Some(Instant::now());
                     if end && !shown.0.is_empty() {
+                        if study.record {
+                            if let Err(e) = study.archive.record(&shown, &timing.audio) {
+                                study.record = false;
+                                error(&format!("Audio saving stopped. {e}"))
+                            }
+                        }
                         history.push(shown.clone());
                         if history.len() > 100 {
                             history.remove(0);
@@ -352,6 +380,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     shown.1 = s;
                 }
                 Event::English(n, source, s) if n == id => {
+                    if study.record {
+                        if let Err(e) = study.archive.translate(&source, &s, session_first) {
+                            study.record = false;
+                            error(&format!("Audio saving stopped. {e}"))
+                        }
+                    }
                     if shown.0 == source {
                         changed |= shown.1 != s;
                         shown.1 = s.clone();
@@ -370,7 +404,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 _ => {}
             }
         }
-        study.poll(&reader, &history);
+        use crate::study::Action;
+        let mut action = study.poll(&reader, &history);
         let click = CLICK.replace(-1);
         if click >= 0 {
             match click {
@@ -380,6 +415,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         level = 0.;
                     } else if ready {
                         times = UpdateTimes::default();
+                        session_first = study.archive.clips.len();
                         live.start();
                         review = None;
                         shown = Row::default();
@@ -425,17 +461,60 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                                 .trim(),
                             );
                         }
-                        200 => study.open(&reader, &history, false, area(bar)),
-                        201 => study.open(&reader, &history, true, area(bar)),
+                        202 => action = Action::Home,
+                        mode @ (200 | 201) => {
+                            live.stop();
+                            level = 0.;
+                            overlay = false;
+                            if shortcut.take().is_some() {
+                                UnregisterHotKey(bar, 1);
+                            }
+                            study.record = false;
+                            for h in [bar, sub, recent] {
+                                ShowWindow(h, SW_HIDE);
+                            }
+                            study.open(&reader, &history, mode == 201, area(bar))
+                        }
                         3 => review = None,
                         i if i >= 10 => review = history.get(i as usize - 10).cloned(),
                         _ => {}
                     }
                 }
-                _ => break 'outer,
+                _ => action = Action::Home,
             }
             changed = true;
             dirty = true;
+        }
+        match action {
+            Action::Quit => break 'outer,
+            Action::Launch => {
+                overlay = true;
+                shortcut = register_shortcut();
+                bar_hidden = false;
+                dirty = true;
+                hide = false;
+                review = None;
+                shown = Row::default();
+                last = None;
+                history_cache = None;
+            }
+            Action::Home => {
+                overlay = false;
+                if shortcut.take().is_some() {
+                    UnregisterHotKey(bar, 1);
+                }
+                live.stop();
+                level = 0.;
+                for h in [bar, sub, recent] {
+                    ShowWindow(h, SW_HIDE);
+                }
+                study.home(area(bar));
+            }
+            Action::None => {}
+        }
+        if !overlay {
+            MsgWaitForMultipleObjects(0, null(), 0, 80, QS_ALLINPUT);
+            continue;
         }
         if last.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
             last = None;
@@ -452,6 +531,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         if dirty && !bar_hidden {
             let state = if !ready {
                 "Warming up…"
+            } else if live.id() != 0 && study.record {
+                "● REC"
             } else if review.is_some() {
                 "Review"
             } else if live.id() > 0 {

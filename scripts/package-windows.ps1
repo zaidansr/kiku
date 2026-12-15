@@ -34,7 +34,7 @@ KIKU BETA - WINDOWS
 
 1. Right-click the downloaded ZIP and choose Extract All.
 2. Open the extracted folder and double-click Start Kiku.cmd.
-3. Wait for Ready, play Japanese audio, and click Listen.
+3. Choose Launch bar. Wait for Ready, play Japanese audio, and click Listen.
 
 Keep the app and translator folders together.
 No Python, Rust, account, API key, or model download is needed.
@@ -47,7 +47,7 @@ Use minus and plus to resize text.
 Ctrl + Alt + K hides or restores the toolbar.
 The three-dot menu shows the alternative shortcut if necessary.
 Confirmed captions only reduces changing drafts.
-Stop ends listening. Close the window to exit.
+Stop ends listening. Close the bar to return Home. Close Home to exit.
 Delete the extracted folder to uninstall.
 
 Audio and translation are processed locally.
@@ -60,15 +60,25 @@ Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
 
-STUDY IN KIKU
-Open the three-dot menu, then choose Read or Practice.
-Read shows recent captions, newest first. Next and Previous move through them.
-Practice tests word meanings or hiragana. Use the top-right switch to change modes.
-Read this phrase opens the source line. Press Practice to resume your round.
-Retry missed words at the end. The top-left switch changes between samples and your captions.
-Reopen the study window from the toolbar to load fresh captions.
-Study history and scores last only during this session.
+Kiku Windows Beta 3
 
+Open Start Kiku.cmd or app/kiku.exe to see Home.
+Choose Launch bar, Flashcards, or Revision.
+
+Save audio for revision is off by default. Switch it on before launching the bar.
+When Ready appears, click Listen. REC means audio saving is enabled.
+Kiku saves short clips for confirmed captions, including any other sound playing
+on the same device. Unrecognized speech and unfinished captions may be missed.
+Click Stop, then close the bar to return Home. This resets the recording switch.
+
+In Revision, use Saved to replay or delete a clip. Switch the source at the top
+left to cycle through available recordings, recent captions, and six samples.
+In Flashcards, reveal the answer and choose Study again or Got it.
+Practice in Quiz mode with English meanings or hiragana.
+
+Recordings and captions stay in %LOCALAPPDATA%\Kiku\Revision on this PC until
+deleted. The limit is 1,000 saved clips. Remove them in Revision or delete the
+Revision folder after closing Kiku. Removing the app alone leaves clips in place.
 "@ | Set-Content "$Destination/READ ME FIRST.txt" -Encoding ascii
 Copy-Item -LiteralPath "$PSScriptRoot/../docs/COMPONENTS.md" -Destination "$Destination/licenses/COMPONENTS.md"
 

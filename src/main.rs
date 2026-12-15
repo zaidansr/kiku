@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod archive;
 mod check;
 #[path = "../browser/src/dialogue.rs"]
 mod dialogue;

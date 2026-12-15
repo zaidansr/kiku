@@ -223,23 +223,23 @@ impl Book {
         }
     }
 }
-thread_local! {static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+thread_local! {static HOME:Cell<bool>=const{Cell::new(false)};static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_CLOSE => {
-            ShowWindow(h, SW_HIDE);
+            HIT.set(Some((541, 30)));
             0
         }
         WM_KEYDOWN if w == 27 => {
-            ShowWindow(h, SW_HIDE);
+            HIT.set(Some((541, 30)));
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
-            if y < 56 && x < 180 {
+            if y < 56 && x < 460 && HOME.get() {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if y < 54 && x >= 520 {
-                ShowWindow(h, SW_HIDE);
+                HIT.set(Some((541, 30)));
             } else {
                 HIT.set(Some((x, y)))
             }
@@ -250,11 +250,261 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 pub struct Study {
     hwnd: HWND,
+    pub archive: crate::archive::Archive,
+    pub record: bool,
+    home_view: bool,
+    cards_view: bool,
+    revealed: bool,
+    library: bool,
+    links: Vec<usize>,
     book: Book,
     sample: bool,
     source: Vec<Row>,
 }
+pub enum Action {
+    None,
+    Launch,
+    Home,
+    Quit,
+}
 impl Study {
+    pub unsafe fn home(&mut self, area: RECT) {
+        self.archive.stop();
+        self.home_view = true;
+        self.record = false;
+        let x = area.left + (area.right - area.left - W).max(0) / 2;
+        let y = area.top + (area.bottom - area.top - H).max(0) / 2;
+        self.draw().show(self.hwnd, x, y);
+        SetForegroundWindow(self.hwnd);
+    }
+    unsafe fn dashboard(&self) -> Canvas {
+        let c = Canvas::new(W, H);
+        c.background(0xff121823);
+        let txt = |s: &str, x: f32, y: f32, z: f32, color, bold| {
+            c.text(s, x, y, z, color, bold, false);
+        };
+        c.rounded(24., 18., 37., 37., 11., MINT);
+        for (i, h) in [9., 18., 24., 14., 7.].iter().enumerate() {
+            c.rounded(31. + i as f32 * 5., 36. - h / 2., 3., *h, 1., BG);
+        }
+        txt("Kiku", 100., 36., 23., WHITE, true);
+        txt("WINDOWS   /   BETA", 205., 37., 11., DIM, true);
+        txt("−", 493., 33., 23., DIM, false);
+        txt("×", 541., 33., 24., WHITE, false);
+        c.rounded(24., 76., 526., 144., 22., 0xff213639);
+        txt("Live captions", 128., 111., 27., MINT, true);
+        txt(
+            "Watch with Japanese and English.",
+            164.,
+            144.,
+            16.,
+            WHITE,
+            false,
+        );
+        c.pill(43., 165., 165., 39., MINT);
+        txt("Launch bar   →", 126., 184., 16., BG, true);
+        for i in 0..29 {
+            let h =
+                10. + (i as f32 * 0.39).sin().abs() * ((i as f32 * 0.65).cos().abs() * 57. + 31.);
+            c.rounded(
+                334. + i as f32 * 6.7,
+                149. - h / 2.,
+                4.,
+                h,
+                2.,
+                if i % 4 == 1 { 0xfff9c48f } else { MINT },
+            );
+        }
+        for (x, title, subtitle, color) in [
+            (
+                24.,
+                "Flashcards",
+                "Reveal words and quiz yourself",
+                0xffc0b6ff,
+            ),
+            (294., "Revision", "Read and replay captions", 0xffffbb9d),
+        ] {
+            c.rounded(x, 234., 256., 116., 19., 0xff242b3b);
+            c.rounded(x + 19., 252., 32., 5., 2., color);
+            txt(
+                title,
+                x + if x < 50. { 79. } else { 66. },
+                282.,
+                22.,
+                color,
+                true,
+            );
+            txt("↗", x + 226., 278., 22., color, true);
+            txt(
+                subtitle,
+                x + if x < 50. { 116. } else { 99. },
+                320.,
+                14.,
+                WHITE,
+                false,
+            );
+        }
+        c.rounded(24., 364., 526., 94., 18., 0xff1d2533);
+        txt("Save audio for revision", 132., 390., 17., WHITE, true);
+        txt(
+            &format!("{} saved", self.archive.clips.len()),
+            399.,
+            390.,
+            14.,
+            DIM,
+            false,
+        );
+        c.pill(
+            459.,
+            375.,
+            72.,
+            30.,
+            if self.record { MINT } else { BUTTON },
+        );
+        txt(
+            if self.record { "ON" } else { "OFF" },
+            495.,
+            390.,
+            13.,
+            if self.record { BG } else { WHITE },
+            true,
+        );
+        txt(
+            "Saves confirmed speech clips on this PC while listening.",
+            225.,
+            419.,
+            14.,
+            DIM,
+            false,
+        );
+        txt(
+            "Audio from other apps may be included.",
+            172.,
+            439.,
+            14.,
+            DIM,
+            false,
+        );
+        c
+    }
+    fn saved(&mut self, r: &Reader) {
+        let rows: Vec<_> = self
+            .archive
+            .clips
+            .iter()
+            .map(|(_, row)| row.clone())
+            .collect();
+        self.load(r, &rows, false);
+        self.library = !self.sample;
+    }
+    fn source_next(&mut self, r: &Reader, history: &[Row]) {
+        if self.library && !history.is_empty() {
+            self.load(r, history, false)
+        } else if !self.sample {
+            self.load(r, history, true)
+        } else if !self.archive.clips.is_empty() {
+            self.saved(r)
+        } else if !history.is_empty() {
+            self.load(r, history, false)
+        }
+    }
+    fn card(&self) -> Option<&(usize, Word)> {
+        self.book.deck.get(self.book.pos)
+    }
+    unsafe fn cards(&self, c: &Canvas) {
+        let b = &self.book;
+        let text = |s: &str, x: f32, y: f32, z: f32, col| {
+            let w = c.text(s, -1000., -100., z, 0, true, true);
+            c.text(s, x, y, z * (484. / w.max(1.)).min(1.), col, true, true);
+        };
+        let button = |s: &str, x: f32, w: f32, col| {
+            c.pill(x, 411., w, 50., col);
+            c.text(
+                s,
+                x + w / 2.,
+                436.,
+                16.,
+                if col == BUTTON { WHITE } else { BG },
+                true,
+                false,
+            );
+        };
+        if let Some((_, w)) = self.card() {
+            text(
+                &format!("Card {} of {}", b.pos + 1, b.deck.len()),
+                450.,
+                84.,
+                16.,
+                DIM,
+            );
+            c.rounded(30., 124., 514., 260., 20., 0xff242b3b);
+            text(
+                &w[0],
+                287.,
+                if self.revealed { 184. } else { 233. },
+                44.,
+                WHITE,
+            );
+            if self.revealed {
+                text(&format!("{}    {}", w[1], w[2]), 287., 257., 22., MINT);
+                text(&w[3], 287., 321., 22., PEACH);
+                button("Study again", 24., 166., BUTTON);
+                button("Read phrase", 204., 166., BUTTON);
+                button("Got it", 384., 166., MINT);
+            } else {
+                text("Recall the reading and meaning", 287., 322., 17., DIM);
+                button("Show answer", 175., 224., MINT);
+            }
+        } else if b.deck.is_empty() {
+            text("No words with meanings yet", 287., 224., 25., WHITE);
+            button("Use samples", 175., 224., MINT);
+        } else {
+            text(
+                &format!("{} of {} remembered", b.pos - b.missed.len(), b.pos),
+                287.,
+                232.,
+                32.,
+                MINT,
+            );
+            button("New deck", 24., 210., BUTTON);
+            if !b.missed.is_empty() {
+                button("Retry missed", 310., 240., MINT)
+            }
+        }
+    }
+    fn card_click(&mut self, r: &Reader, x: i32, y: i32) {
+        let b = &mut self.book;
+        if b.pos == b.deck.len() {
+            if (411..461).contains(&y) {
+                if b.deck.is_empty() {
+                    self.load(r, &[], true)
+                } else if (24..234).contains(&x) {
+                    b.restart(false)
+                } else if (310..550).contains(&x) && !b.missed.is_empty() {
+                    b.restart(true)
+                }
+            }
+        } else if !self.revealed {
+            if ((411..461).contains(&y) && (175..399).contains(&x))
+                || ((124..384).contains(&y) && (30..544).contains(&x))
+            {
+                self.revealed = true
+            }
+        } else if (411..461).contains(&y) {
+            if (204..370).contains(&x) {
+                b.page = b.deck[b.pos].0;
+                self.cards_view = false
+            } else if (24..190).contains(&x) || (384..550).contains(&x) {
+                if x < 190 {
+                    b.missed.push(b.deck[b.pos].clone())
+                }
+                b.pos += 1;
+                b.prepare();
+                self.revealed = false;
+            }
+        }
+    }
+
     pub unsafe fn new() -> anyhow::Result<Self> {
         let name = wide("KikuStudyWindow");
         let mut wc: WNDCLASSW = zeroed();
@@ -264,9 +514,9 @@ impl Study {
         wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_LAYERED | WS_EX_APPWINDOW,
             name.as_ptr(),
-            wide("Kiku Study").as_ptr(),
+            wide("Kiku").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -280,19 +530,30 @@ impl Study {
         anyhow::ensure!(!hwnd.is_null(), "Could not open Kiku Study");
         Ok(Self {
             hwnd,
+            archive: crate::archive::Archive::open().unwrap_or_default(),
+            record: false,
+            home_view: false,
+            cards_view: false,
+            revealed: false,
+            library: false,
+            links: vec![],
             book: Book::default(),
             sample: false,
             source: vec![],
         })
     }
     fn load(&mut self, r: &Reader, history: &[Row], sample: bool) {
+        self.library = false;
+        self.links.clear();
+        self.revealed = false;
         self.source = history.to_vec();
         self.sample = sample || history.is_empty();
         let mut lines = vec![];
         if !self.sample {
-            for (jp, en) in history.iter().rev() {
+            for (index, (jp, en)) in history.iter().enumerate().rev() {
                 let ws = r.words(jp);
                 for group in ws.chunks(6) {
+                    self.links.push(index);
                     lines.push((group.to_vec(), en.clone()))
                 }
             }
@@ -309,7 +570,11 @@ impl Study {
         self.book.restart(false)
     }
     pub unsafe fn open(&mut self, r: &Reader, history: &[Row], practice: bool, area: RECT) {
-        if self.book.lines.is_empty() || self.source != history {
+        self.home_view = false;
+        self.cards_view = false;
+        if !self.archive.clips.is_empty() {
+            self.saved(r)
+        } else if self.library || self.book.lines.is_empty() || self.source != history {
             self.load(r, history, false)
         }
         self.book.practice = practice;
@@ -318,32 +583,125 @@ impl Study {
         self.draw().show(self.hwnd, x, y);
         SetForegroundWindow(self.hwnd);
     }
-    pub unsafe fn poll(&mut self, r: &Reader, history: &[Row]) {
-        if let Some((x, y)) = HIT.take() {
-            if IsWindowVisible(self.hwnd) == 0 {
-                return;
-            }
-            if self.book.practice
-                && self.book.deck.is_empty()
-                && (411..461).contains(&y)
-                && (22..235).contains(&x)
-            {
-                self.load(r, history, true);
-            } else if (65..104).contains(&y) && (22..181).contains(&x) {
-                if history.is_empty() {
-                    MessageBoxW(self.hwnd,wide("Click Listen and play Japanese audio to collect captions. Then choose this switch again.").as_ptr(),wide("No captions yet").as_ptr(),MB_OK|MB_ICONINFORMATION);
-                    return;
-                }
-                self.load(r, history, !self.sample)
-            } else {
-                self.book.click(x, y)
-            }
-            let mut rect = zeroed();
-            GetWindowRect(self.hwnd, &mut rect);
-            self.draw().show(self.hwnd, rect.left, rect.top)
+    pub unsafe fn poll(&mut self, r: &Reader, history: &[Row]) -> Action {
+        let Some((x, y)) = HIT.take() else {
+            return Action::None;
+        };
+        if IsWindowVisible(self.hwnd) == 0 {
+            return Action::None;
         }
+        if y < 55 && x >= 520 {
+            return if self.home_view {
+                Action::Quit
+            } else {
+                Action::Home
+            };
+        }
+        if self.home_view {
+            if y < 55 && x >= 465 {
+                ShowWindow(self.hwnd, SW_MINIMIZE);
+                return Action::None;
+            }
+            if (24..550).contains(&x) {
+                if (76..220).contains(&y) {
+                    self.archive.stop();
+                    ShowWindow(self.hwnd, SW_HIDE);
+                    return Action::Launch;
+                }
+                if (364..458).contains(&y) {
+                    self.record = !self.record
+                }
+                if (234..350).contains(&y) {
+                    self.home_view = false;
+                    self.cards_view = x < 287;
+                    self.revealed = false;
+                    if !self.archive.clips.is_empty() {
+                        self.saved(r)
+                    } else {
+                        self.load(r, history, false)
+                    }
+                    self.book.practice = false;
+                }
+            }
+        } else if y < 56 {
+            if (10..115).contains(&x) {
+                return Action::Home;
+            }
+            if (125..241).contains(&x) {
+                self.cards_view = false;
+                self.book.practice = false
+            }
+            if (248..365).contains(&x) {
+                if !self.cards_view {
+                    self.book.kana = false;
+                    self.book.restart(false);
+                    self.revealed = false
+                }
+                self.cards_view = true;
+                self.book.practice = false
+            }
+            if (373..480).contains(&x) {
+                if self.cards_view {
+                    self.book.restart(false)
+                }
+                self.cards_view = false;
+                self.book.practice = true
+            }
+        } else if (65..104).contains(&y) && (22..181).contains(&x) {
+            if history.is_empty() && self.archive.clips.is_empty() {
+                MessageBoxW(self.hwnd,wide("Launch the bar and click Listen to collect captions. Enable Save audio on Home to keep clips.").as_ptr(),wide("Sample phrases").as_ptr(),MB_OK|MB_ICONINFORMATION);
+            } else {
+                self.source_next(r, history)
+            }
+        } else if self.cards_view {
+            self.card_click(r, x, y)
+        } else if self.library
+            && !self.book.practice
+            && (65..104).contains(&y)
+            && (190..385).contains(&x)
+        {
+            let index = self.links[self.book.page];
+            if x < 288 {
+                if let Err(e) = self.archive.play(index) {
+                    crate::ui::error(&e.to_string())
+                }
+            } else if x >= 297
+                && MessageBoxW(
+                    self.hwnd,
+                    wide("Delete this saved recording and its caption from this PC?").as_ptr(),
+                    wide("Kiku revision").as_ptr(),
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+                ) == IDYES
+            {
+                let old = self.book.page;
+                match self.archive.delete(index) {
+                    Ok(()) => {
+                        self.saved(r);
+                        self.book.page = old.min(self.book.lines.len() - 1)
+                    }
+                    Err(e) => crate::ui::error(&e.to_string()),
+                }
+            }
+        } else if self.book.practice
+            && self.book.deck.is_empty()
+            && (411..461).contains(&y)
+            && (22..235).contains(&x)
+        {
+            self.load(r, history, true)
+        } else {
+            self.book.click(x, y)
+        }
+        let mut rect = zeroed();
+        GetWindowRect(self.hwnd, &mut rect);
+        self.draw().show(self.hwnd, rect.left, rect.top);
+        Action::None
     }
+
     unsafe fn draw(&self) -> Canvas {
+        HOME.set(self.home_view);
+        if self.home_view {
+            return self.dashboard();
+        }
         let b = &self.book;
         let c = Canvas::new(W, H);
         c.background(BG);
@@ -373,26 +731,40 @@ impl Study {
                 false,
             );
         };
-        label("Kiku   /   Study", 89., 31., 18., WHITE, 150.);
+        btn("‹ Home", 12., 12., 102., 39., BUTTON);
         btn(
-            "Read",
-            186.,
-            12.,
-            94.,
-            39.,
-            if b.practice { BUTTON } else { MINT },
-        );
-        btn(
-            "Practice",
-            286.,
+            "Revision",
+            125.,
             12.,
             116.,
+            39.,
+            if !self.cards_view && !b.practice {
+                MINT
+            } else {
+                BUTTON
+            },
+        );
+        btn(
+            "Flashcards",
+            248.,
+            12.,
+            117.,
+            39.,
+            if self.cards_view { MINT } else { BUTTON },
+        );
+        btn(
+            "Quiz",
+            373.,
+            12.,
+            107.,
             39.,
             if b.practice { MINT } else { BUTTON },
         );
         label("×", 545., 31., 24., WHITE, 30.);
         btn(
-            if self.sample {
+            if self.library {
+                "Saved  ⇄"
+            } else if self.sample {
                 "Samples  ⇄"
             } else {
                 "My captions  ⇄"
@@ -403,20 +775,28 @@ impl Study {
             38.,
             BUTTON,
         );
+        if self.cards_view {
+            self.cards(&c);
+            return c;
+        }
         if !b.practice {
+            if self.library {
+                btn("Replay", 190., 65., 98., 38., MINT);
+                btn("Delete", 297., 65., 88., 38., BUTTON);
+            }
             label(
                 &format!("Phrase {} of {}", b.page + 1, b.lines.len()),
-                454.,
+                474.,
                 84.,
                 16.,
                 DIM,
-                200.,
+                156.,
             );
             let (ws, en) = &b.lines[b.page];
             let (card, _) = paint::captions(ws, en, 546, 23.);
             c.study_card(&card);
             btn("Previous", 22., 411., 145., 50., BUTTON);
-            btn("Practice", 200., 411., 174., 50., MINT);
+            btn("Quiz", 200., 411., 174., 50., MINT);
             btn("Next", 407., 411., 145., 50., BUTTON);
         } else {
             btn(
@@ -602,6 +982,61 @@ mod tests {
             let r = Reader::open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
                 .unwrap();
             let mut study = Study::new().unwrap();
+            study.archive = Default::default();
+            let testfile = std::env::temp_dir().join(format!(
+                "kiku-silent-{}-{}.kiku",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let testrow = (
+                "電車に乗ろう".to_string(),
+                "Let's take the train.".to_string(),
+            );
+            let mut bytes = serde_json::to_vec(&testrow).unwrap();
+            bytes.push(10);
+            bytes.extend([0u8; 6400]);
+            std::fs::write(&testfile, bytes).unwrap();
+            study.archive.clips.push((testfile, testrow));
+            study.saved(&r);
+            assert!(study.library);
+            assert_eq!(study.links[0], 0);
+            assert_eq!(study.book.lines[0].1, "Let's take the train.");
+            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                study
+                    .draw()
+                    .export(std::path::Path::new(&path).join("saved.raw"))
+                    .unwrap();
+                study.archive.play(0).unwrap();
+            }
+            study.archive.delete(0).unwrap();
+            let bounds = RECT {
+                left: -10000,
+                top: -10000,
+                right: -9000,
+                bottom: -9000,
+            };
+            study.home(bounds);
+            assert!(!study.record);
+            HIT.set(Some((499, 384)));
+            study.poll(&r, &[]);
+            assert!(study.record);
+            HIT.set(Some((115, 175)));
+            assert!(matches!(study.poll(&r, &[]), Action::Launch));
+            assert_eq!(IsWindowVisible(study.hwnd), 0);
+            study.home(bounds);
+            assert!(!study.record);
+            HIT.set(Some((95, 280)));
+            study.poll(&r, &[]);
+            assert!(study.cards_view);
+            study.card_click(&r, 210, 434);
+            assert!(study.revealed);
+            study.card_click(&r, 77, 434);
+            assert_eq!(study.book.missed.len(), 1);
+            assert_eq!(study.book.pos, 1);
+            study.cards_view = false;
             study.load(
                 &r,
                 &[("日本語を勉強します".into(), "I study Japanese.".into())],
@@ -611,11 +1046,16 @@ mod tests {
             assert!(!study.book.deck.is_empty());
             study.draw().show(study.hwnd, -10000, -10000);
             assert_ne!(IsWindowVisible(study.hwnd), 0);
-            SendMessageW(study.hwnd, WM_LBUTTONDOWN, 0, (30 << 16) + 310);
+            SendMessageW(study.hwnd, WM_LBUTTONDOWN, 0, (30 << 16) + 410);
             study.poll(&r, &[]);
             assert!(study.book.practice);
             study.load(&r, &[], true);
-            for (i, name) in ["read", "practice"].iter().enumerate() {
+            for (i, name) in ["read", "practice", "home", "flashcards"]
+                .iter()
+                .enumerate()
+            {
+                study.home_view = i == 2;
+                study.cards_view = i == 3;
                 study.book.practice = i == 1;
                 if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
                     study
