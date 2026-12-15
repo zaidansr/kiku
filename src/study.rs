@@ -257,6 +257,7 @@ pub struct Study {
     revealed: bool,
     library: bool,
     transcript: bool,
+    bookmarks: bool,
     links: Vec<usize>,
     book: Book,
     sample: bool,
@@ -282,13 +283,20 @@ impl Study {
     pub unsafe fn hide_window(&self) {
         ShowWindow(self.hwnd, SW_HIDE);
     }
-    pub unsafe fn open_transcript(&mut self, r: &Reader, rows: &[Row], area: RECT) {
+    pub unsafe fn open_transcript(
+        &mut self,
+        r: &Reader,
+        rows: &[Row],
+        area: RECT,
+        bookmarks: bool,
+    ) {
         self.archive.stop();
         self.home_view = false;
         self.cards_view = false;
         let reversed: Vec<Row> = rows.iter().rev().cloned().collect();
         self.load(r, &reversed, false);
         self.transcript = true;
+        self.bookmarks = bookmarks;
         self.library = false;
         self.book.practice = false;
         let x = area.left + (area.right - area.left - W).max(0) / 2;
@@ -361,7 +369,7 @@ impl Study {
             _ => (
                 "Save a transcript",
                 "Click Record to save lines, then Save to finish the transcript.",
-                "Home stops listening. Open Transcripts to study your session.",
+                "Star a single line. Open Transcripts on Home to study it.",
             ),
         };
         c.left(title, 28., 104., 29., INK, true);
@@ -589,7 +597,7 @@ impl Study {
         );
         c.icon(paint::Icon::File, 44., 376., 17., GREEN);
         c.left("Transcripts", 62., 376., 15., INK, true);
-        c.left("Saved listening sessions", 163., 376., 13., DIM, false);
+        c.left("Bookmarks and sessions", 163., 376., 13., DIM, false);
         c.text("Open library  →", 479., 376., 13., GREEN, true, false);
         c.left("Keep audio clips", 25., 418., 15., INK, true);
         c.left(
@@ -809,6 +817,7 @@ impl Study {
             revealed: false,
             library: false,
             transcript: false,
+            bookmarks: false,
             links: vec![],
             book: Book::default(),
             sample: false,
@@ -818,6 +827,7 @@ impl Study {
     fn load(&mut self, r: &Reader, history: &[Row], sample: bool) {
         self.library = false;
         self.transcript = false;
+        self.bookmarks = false;
         self.links.clear();
         self.revealed = false;
         self.source = history.to_vec();
@@ -848,7 +858,11 @@ impl Study {
         self.cards_view = false;
         if !self.archive.clips.is_empty() {
             self.saved(r)
-        } else if self.library || self.book.lines.is_empty() || self.source != history {
+        } else if self.transcript
+            || self.library
+            || self.book.lines.is_empty()
+            || self.source != history
+        {
             self.load(r, history, false)
         }
         self.book.practice = practice;
@@ -986,7 +1000,39 @@ impl Study {
         } else if self.transcript && (65..104).contains(&y) && (22..182).contains(&x) {
             self.hide_window();
             return Action::Transcripts;
+        } else if self.bookmarks
+            && !self.cards_view
+            && !self.book.practice
+            && (65..104).contains(&y)
+            && (190..385).contains(&x)
+            && !self.sample
+        {
+            if MessageBoxW(
+                self.hwnd,
+                wide("Remove this phrase from Bookmarks?").as_ptr(),
+                wide("Kiku").as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+            ) == IDYES
+            {
+                let jp = &self.source[self.links[self.book.page]].0;
+                match crate::transcripts::Bookmarks::remove(jp, r) {
+                    Ok(rows) if rows.is_empty() => {
+                        self.hide_window();
+                        return Action::Transcripts;
+                    }
+                    Ok(mut rows) => {
+                        let page = self.book.page;
+                        rows.reverse();
+                        self.load(r, &rows, false);
+                        self.bookmarks = true;
+                        self.transcript = true;
+                        self.book.page = page.min(self.book.lines.len() - 1);
+                    }
+                    Err(e) => crate::ui::error(&format!("Could not remove the phrase. {e}")),
+                }
+            }
         } else if !self.library
+            && !self.transcript
             && !self.cards_view
             && !self.book.practice
             && (65..104).contains(&y)
@@ -1165,6 +1211,9 @@ impl Study {
             return c;
         }
         if !b.practice {
+            if self.bookmarks && !self.sample {
+                btn("Remove bookmark", 190., 65., 195., 38., BUTTON);
+            }
             if !self.library && !self.transcript {
                 btn("Transcripts  →", 190., 65., 195., 38., BUTTON);
             }
@@ -1462,6 +1511,7 @@ mod tests {
                 &r,
                 &[("海".into(), "sea".into()), ("駅".into(), "station".into())],
                 bounds,
+                false,
             );
             assert!(study.transcript);
             assert_eq!(study.book.lines[0].0[0][0], "海");

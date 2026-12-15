@@ -337,6 +337,126 @@ impl Drop for Recorder {
         let _ = self.stop();
     }
 }
+const BOOKMARKS: &str = "Bookmarks.txt";
+#[derive(Default)]
+pub struct Bookmarks {
+    rows: Vec<Row>,
+    readings: std::collections::HashMap<String, String>,
+}
+impl Bookmarks {
+    fn load(root: &Path) -> Result<Self> {
+        let contents = match fs::read(root.join(BOOKMARKS)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let (title, rows) = parse(&contents)?;
+        ensure!(
+            title == "Bookmarks" && contents.ends_with(b"\n"),
+            "Check Bookmarks.txt before making changes"
+        );
+        // Preserve existing readings so adding a phrase only segments that phrase.
+        let mut readings = std::collections::HashMap::new();
+        for block in std::str::from_utf8(&contents)?.split("\n[Phrase ").skip(1) {
+            if let Some((_, tail)) = block.split_once("\nJapanese\t") {
+                if let Some((jp, tail)) = tail.split_once('\n') {
+                    if let Some((fields, _)) = tail.split_once("English\t") {
+                        readings.insert(jp.to_owned(), fields.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(Self { rows, readings })
+    }
+    pub fn refresh(&mut self) -> Result<()> {
+        *self = Self::load(&folder()?)?;
+        Ok(())
+    }
+    pub fn contains(&self, jp: &str) -> bool {
+        self.rows.iter().any(|row| row.0 == jp)
+    }
+    fn save(&mut self, root: &Path, reader: &Reader) -> Result<()> {
+        let rows = &self.rows;
+        let path = root.join(BOOKMARKS);
+        if rows.is_empty() {
+            fs::remove_file(path)?;
+            return Ok(());
+        }
+        fs::create_dir_all(root)?;
+        let mut out = serialize("Bookmarks", &[]);
+        for (i, (jp, en)) in rows.iter().enumerate() {
+            let fields = self.readings.entry(jp.clone()).or_insert_with(|| {
+                let words = reader.words(jp);
+                let line = |j: usize| {
+                    clean(
+                        &words
+                            .iter()
+                            .map(|w| w[j].as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                };
+                format!(
+                    "Hiragana\t{}\nRomaji\t{}\nWord meanings\t{}\n",
+                    line(1),
+                    line(2),
+                    line(3)
+                )
+            });
+            out.push_str(&format!(
+                "\n[Phrase {}]\nJapanese\t{}\n{}English\t{}\n",
+                i + 1,
+                clean(jp),
+                fields,
+                clean(en)
+            ));
+        }
+        atomic_write(&path, &out)
+    }
+    fn toggle_at(&mut self, root: &Path, row: &Row, reader: &Reader) -> Result<bool> {
+        ensure!(!row.0.trim().is_empty(), "No caption to save");
+        let mut current = Self::load(root)?;
+        let add = !current.contains(&row.0);
+        if add {
+            current.rows.insert(0, row.clone());
+        } else {
+            current.rows.retain(|v| v.0 != row.0);
+        }
+        current.save(root, reader)?;
+        *self = current;
+        Ok(add)
+    }
+    pub fn remove(jp: &str, reader: &Reader) -> Result<Vec<Row>> {
+        let root = folder()?;
+        let mut current = Self::load(&root)?;
+        if current.contains(jp) {
+            current.rows.retain(|r| r.0 != jp);
+            current.save(&root, reader)?;
+        }
+        Ok(current.rows)
+    }
+    pub fn toggle(&mut self, row: &Row, reader: &Reader) -> Result<bool> {
+        self.toggle_at(&folder()?, row, reader)
+    }
+    pub fn fill_english(&mut self, jp: &str, en: &str, reader: &Reader) -> Result<()> {
+        if en.is_empty() || !self.rows.iter().any(|r| r.0 == jp && r.1.is_empty()) {
+            return Ok(());
+        }
+        let root = folder()?;
+        let mut current = Self::load(&root)?;
+        if let Some(row) = current
+            .rows
+            .iter_mut()
+            .find(|r| r.0 == jp && r.1.is_empty())
+        {
+            row.1 = en.into();
+            current.save(&root, reader)?;
+        }
+        *self = current;
+        Ok(())
+    }
+}
+
 struct Session {
     path: PathBuf,
     title: String,
@@ -443,6 +563,11 @@ impl Library {
             hover: None,
         })
     }
+    pub fn is_bookmarks(&self) -> bool {
+        self.sessions
+            .get(self.selected)
+            .is_some_and(|s| s.path.file_name().is_some_and(|name| name == BOOKMARKS))
+    }
     fn refresh(&mut self) {
         match folder().and_then(|p| scan(&p)) {
             Ok(s) => {
@@ -458,6 +583,8 @@ impl Library {
         self.sessions.len().div_ceil(4).max(1)
     }
     pub unsafe fn open(&mut self, area: RECT) {
+        self.page = 0;
+        self.selected = 0;
         self.refresh();
         self.draw().show(
             self.hwnd,
@@ -559,8 +686,14 @@ impl Library {
             if delete
                 && MessageBoxW(
                     self.hwnd,
-                    wide("Delete this saved transcript from this PC? This cannot be undone.")
-                        .as_ptr(),
+                    wide(
+                        if session.path.file_name().is_some_and(|f| f == BOOKMARKS) {
+                            "Delete all your bookmarked phrases? This cannot be undone."
+                        } else {
+                            "Delete this saved transcript from this PC? This cannot be undone."
+                        },
+                    )
+                    .as_ptr(),
                     wide("Delete transcript").as_ptr(),
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
                 ) == IDYES
@@ -620,7 +753,7 @@ impl Library {
                 false,
             );
             c.text(
-                "Press Record while listening to keep a transcript here.",
+                "Use Record for a session or the star for one phrase.",
                 325.,
                 382.,
                 15.,
@@ -657,15 +790,19 @@ impl Library {
                     7.,
                     if selected { TEAL } else { 0xffe7eeea },
                 );
-                for line in 0..3 {
-                    c.rounded(
-                        47.,
-                        y + 28. + line as f32 * 6.,
-                        19.,
-                        2.,
-                        1.,
-                        if selected { 0xffffffff } else { TEAL },
-                    )
+                if s.path.file_name().is_some_and(|f| f == BOOKMARKS) {
+                    c.star(56., y + 36., 0xffefad32, true);
+                } else {
+                    for line in 0..3 {
+                        c.rounded(
+                            47.,
+                            y + 28. + line as f32 * 6.,
+                            19.,
+                            2.,
+                            1.,
+                            if selected { 0xffffffff } else { TEAL },
+                        )
+                    }
                 }
                 c.left(&s.title.replace('.', ":"), 89., y + 26., 16., INK, true);
                 let preview = if s.rows.is_empty() {
@@ -882,6 +1019,37 @@ mod tests {
         };
         assert!(rec.stop().unwrap_err().to_string().contains("Disk error"));
         assert!(!rec.active());
+    }
+    #[test]
+    fn bookmarks_persist_toggle_and_protect_existing_files() {
+        let root = std::env::temp_dir().join(format!(
+            "kiku-stars-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+        let mut marks = Bookmarks::default();
+        let a = ("駅".into(), "station".into());
+        let b = ("電車".into(), "train".into());
+        assert!(marks.toggle_at(&root, &a, &reader).unwrap());
+        assert!(marks.toggle_at(&root, &b, &reader).unwrap());
+        assert_eq!(scan(&root).unwrap()[0].rows, vec![b.clone(), a.clone()]);
+        marks = Bookmarks::load(&root).unwrap();
+        assert!(!marks.toggle_at(&root, &a, &reader).unwrap());
+        assert!(!marks.toggle_at(&root, &b, &reader).unwrap());
+        assert!(scan(&root).unwrap().is_empty());
+        marks.toggle_at(&root, &a, &reader).unwrap();
+        let path = root.join(BOOKMARKS);
+        fs::remove_file(&path).unwrap();
+        marks.toggle_at(&root, &b, &reader).unwrap();
+        assert_eq!(marks.rows, vec![b.clone()]);
+        fs::write(&path, "Unrelated file").unwrap();
+        assert!(marks.toggle_at(&root, &a, &reader).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Unrelated file");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
     }
     #[test]
     fn library_render() {

@@ -407,7 +407,31 @@ impl Canvas {
         GdipDeletePen(pen);
     }
 }
-pub const WIDTH: i32 = 584;
+impl Canvas {
+    pub unsafe fn star(&self, x: f32, y: f32, color: u32, filled: bool) {
+        let mut p = null_mut();
+        GdipCreatePath(FillModeWinding, &mut p);
+        let mut prev = (x, y - 10.);
+        for i in 1..=10 {
+            let a = i as f32 * std::f32::consts::PI / 5.;
+            let r = if i % 2 == 0 { 10. } else { 5. };
+            let point = (x + r * a.sin(), y - r * a.cos());
+            GdipAddPathLine(p, prev.0, prev.1, point.0, point.1);
+            prev = point;
+        }
+        GdipClosePathFigure(p);
+        if filled {
+            self.fill(p, color)
+        }
+        let mut pen = null_mut();
+        GdipCreatePen1(color, 1.8, UnitPixel, &mut pen);
+        GdipSetPenLineJoin(pen, LineJoinRound);
+        GdipDrawPath(self.g, pen, p);
+        GdipDeletePen(pen);
+        GdipDeletePath(p);
+    }
+}
+pub const WIDTH: i32 = 624;
 pub const BAR_HEIGHT: i32 = 54;
 const INK: u32 = 0xff172d38;
 const GREEN: u32 = 0xff126857;
@@ -442,6 +466,7 @@ pub enum Control {
     Smaller,
     Bigger,
     Options,
+    Bookmark,
     Home,
     None,
 }
@@ -454,12 +479,13 @@ pub fn control(x: i32) -> Control {
         389..=420 => Control::Smaller,
         421..=453 => Control::Bigger,
         454..=495 => Control::Options,
-        496..584 => Control::Home,
+        496..=535 => Control::Bookmark,
+        536..624 => Control::Home,
         _ => Control::None,
     }
 }
 pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas {
-    player_bar(state, live, hide, level, None, Control::None)
+    player_bar(state, live, hide, level, None, Control::None, None)
 }
 pub unsafe fn player_bar(
     state: &str,
@@ -468,10 +494,11 @@ pub unsafe fn player_bar(
     level: f32,
     recording: Option<usize>,
     hover: Control,
+    bookmark: Option<bool>,
 ) -> Canvas {
     let c = Canvas::paper(WIDTH, BAR_HEIGHT);
-    c.rounded(0., 0., 584., 54., 19., 0x70203940);
-    c.rounded(1., 1., 582., 52., 18., 0xfff8f8f5);
+    c.rounded(0., 0., 624., 54., 19., 0x70203940);
+    c.rounded(1., 1., 622., 52., 18., 0xfff8f8f5);
     c.brand(12., 10., 34., if live { level } else { 0. });
     c.left("Kiku", 56., 18., 16., INK, true);
     let loading = state.starts_with("Warming");
@@ -579,8 +606,21 @@ pub unsafe fn player_bar(
         }
         c.text(s, x, 27., z, INK, true, false);
     }
+    if hover == Control::Bookmark || bookmark == Some(true) {
+        c.rounded(497., 9., 36., 36., 12., 0xffffebc6)
+    }
+    c.star(
+        515.,
+        27.,
+        match bookmark {
+            None => 0xffadb9b8,
+            Some(false) => INK,
+            Some(true) => 0xffac5f0a,
+        },
+        bookmark == Some(true),
+    );
     c.rounded(
-        496.,
+        536.,
         9.,
         79.,
         36.,
@@ -591,8 +631,8 @@ pub unsafe fn player_bar(
             0xffe3efea
         },
     );
-    c.icon(Icon::Home, 513., 27., 16., GREEN);
-    c.text("Home", 547., 27., 13., GREEN, true, false);
+    c.icon(Icon::Home, 553., 27., 16., GREEN);
+    c.text("Home", 587., 27., 13., GREEN, true, false);
     c
 }
 #[test]
@@ -601,7 +641,7 @@ fn toolbar_controls() {
     assert_eq!(control(185), Listen);
     assert_eq!(control(279), Record);
     assert_eq!(control(475), Options);
-    assert_eq!(control(513), Control::Home);
+    assert_eq!(control(513), Control::Bookmark);
     assert_eq!(control(560), Control::Home);
     if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
         unsafe {
@@ -614,6 +654,7 @@ fn toolbar_controls() {
                     0.5,
                     count,
                     Control::None,
+                    live.then_some(true),
                 )
                 .export(std::path::Path::new(&path).join(format!("bar-{name}.raw")))
                 .unwrap();

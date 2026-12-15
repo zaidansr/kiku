@@ -67,7 +67,7 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             0
         }
         WM_CLOSE => {
-            CLICK.set(515);
+            CLICK.set(575);
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
@@ -282,6 +282,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut menu = crate::menu::Menu::new()?;
     let mut hover = Control::None;
     let mut menu_history = Vec::new();
+    let mut bookmarks = crate::transcripts::Bookmarks::default();
+    let mut bookmark_state = None;
     let mut notice: Option<(Instant, String)> = None;
     'outer: loop {
         let mut caption_input = None;
@@ -310,6 +312,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             dirty = true;
             error(&format!("Transcript recording stopped. {e}"));
         }
+        // Use the caption visible at click time, before consuming newer recognition results.
+        let click = CLICK.replace(-1);
+        let mut clicked_row = (paint::control(click) == Control::Bookmark)
+            .then(|| review.as_ref().unwrap_or(&shown).clone());
         let id = live.id();
         for event in live.events.try_iter() {
             match event {
@@ -371,6 +377,15 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     shown.1 = s;
                 }
                 Event::English(n, source, s, due) if n == id => {
+                    if let Some(row) = clicked_row
+                        .as_mut()
+                        .filter(|r| r.0 == source && r.1.is_empty())
+                    {
+                        row.1 = s.clone();
+                    }
+                    if let Err(e) = bookmarks.fill_english(&source, &s, &reader) {
+                        error(&format!("Could not update a bookmarked meaning. {e}"))
+                    }
                     if recorder.active() {
                         if let Err(e) = recorder.translate(due, &s) {
                             finish(&mut recorder);
@@ -408,11 +423,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             if rows.is_empty() {
                 action = Action::Home
             } else {
-                study.open_transcript(&reader, &rows, area(bar))
+                study.open_transcript(&reader, &rows, area(bar), library.is_bookmarks())
             }
         }
         let selected = menu.poll();
-        let click = CLICK.replace(-1);
         if overlay && (click >= 0 || selected.is_some()) {
             let hit = if selected.is_some() {
                 Control::Options
@@ -535,6 +549,19 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         _ => {}
                     }
                 }
+                Control::Bookmark => {
+                    if let Some(row) = clicked_row.filter(|r| !r.0.is_empty()) {
+                        match bookmarks.toggle(&row, &reader) {
+                            Ok(added) => {
+                                notice = Some((
+                                    Instant::now(),
+                                    if added { "Bookmarked" } else { "Removed" }.into(),
+                                ))
+                            }
+                            Err(e) => error(&format!("Could not update bookmarks. {e}")),
+                        }
+                    }
+                }
                 Control::Home => action = Action::Home,
                 _ => {}
             }
@@ -544,6 +571,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         match action {
             Action::Quit => break 'outer,
             Action::Launch => {
+                if let Err(e) = bookmarks.refresh() {
+                    error(&format!("Could not load bookmarks. {e}"))
+                }
                 notice = None;
                 overlay = true;
                 shortcut = register_shortcut();
@@ -613,11 +643,23 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             bx = rect.left;
             by = rect.top;
         }
+        if changed || moved {
+            let jp = &review.as_ref().unwrap_or(&shown).0;
+            let next = (!jp.is_empty()).then(|| bookmarks.contains(jp));
+            dirty |= bookmark_state != next;
+            bookmark_state = next;
+        }
         if dirty && !bar_hidden {
             let state = if !ready {
                 "Warming up…"
             } else if let Some((_, label)) = &notice {
                 label.as_str()
+            } else if hover == Control::Bookmark {
+                match bookmark_state {
+                    Some(true) => "Unstar",
+                    Some(false) => "Bookmark",
+                    None => "No caption",
+                }
             } else if study.record {
                 if live.id() != 0 {
                     "Audio on"
@@ -638,6 +680,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 level,
                 recorder.active().then(|| recorder.count()),
                 hover,
+                bookmark_state,
             )
             .show(bar, bx, by);
             dirty = false;
@@ -764,7 +807,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
 #[test]
 fn toolbar_pointer_dispatch() {
     unsafe {
-        for x in [185, 280, 362, 405, 437, 475, 543] {
+        for x in [185, 280, 362, 405, 437, 475, 515, 575] {
             let down = (27 << 16) + x;
             handler(null_mut(), WM_LBUTTONDOWN, 0, down);
             assert_eq!(CLICK.get(), -1);
