@@ -2,13 +2,6 @@
 
 Learn Japanese while watching the shows you enjoy.
 
-Try the free lessons in your browser on a phone or computer.
-
-- [Read](https://zaidansr.github.io/kiku/#read) walks you through six everyday phrases. Tap a word for its reading, meaning, and a short explanation. Your browser remembers which phrases you finish.
-- [Practice](https://zaidansr.github.io/kiku/#practice) quizzes you on English meanings or hiragana. Check a phrase mid-quiz, then return to your question. Retry missed words at the end of the round.
-
-These exercises use the six sample phrases. Your Windows caption history stays on your computer.
-
 Kiku adds a small floating caption window to your Windows desktop. It listens to the sound playing on your computer and helps you connect Japanese words with their pronunciation and English meaning.
 
 **Kiku is in beta.** Captions, translations, and word colors can be wrong. Music, fast speech, names, and overlapping voices can confuse it. It is still being improved.
@@ -20,6 +13,17 @@ Kiku adds a small floating caption window to your Windows desktop. It listens to
 See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kiku-demo.mp4)
+
+## Read and Practice in the Windows app
+
+Open **•••** on the Kiku toolbar and choose **Read** or **Practice**.
+
+- **Read** shows recent captions, newest first. Use Previous and Next to review the Japanese, hiragana, pronunciation, word meanings, and available English translations.
+- **Practice** quizzes you on up to 15 words from those captions. Switch between Meaning and Hiragana at the top right. Choose **Read this phrase** for context and **Practice** to return to the same question. Retry missed words at the end.
+
+Kiku starts with six sample phrases if you haven’t listened yet. Use the top-left switch to change between samples and your captions. Reopen either mode from the toolbar to pick up new captions. Changing the quiz type or source starts a new round. Scores and history are kept in memory for the current session.
+
+You can also [read the samples](https://zaidansr.github.io/kiku/#read) or [practice online](https://zaidansr.github.io/kiku/#practice) without installing Kiku. Your Windows captions stay on your computer.
 
 ## What you see
 
@@ -50,7 +54,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.1).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.2).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP and choose **Extract All**.
