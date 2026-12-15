@@ -50,6 +50,15 @@ pub unsafe fn init() {
     assert_eq!(GdiplusStartup(&mut token, &opts, null_mut()), 0);
 }
 impl Canvas {
+    pub unsafe fn background(&self, color:u32) {
+        GdipGraphicsClear(self.g, color);
+    }
+    pub unsafe fn study_card(&self, card:&Canvas) {
+        GdipFlush(card.g, 1);
+        let height = card.h.min(277);
+        let width = card.w * height / card.h;
+        GdipDrawImageRectI(self.g, card.b.cast(), (self.w-width)/2, 257-height/2, width, height);
+    }
     pub unsafe fn new(w: i32, h: i32) -> Self {
         let dc = CreateCompatibleDC(null_mut());
         let mut info: BITMAPINFO = zeroed();

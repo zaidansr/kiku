@@ -157,6 +157,8 @@ unsafe fn options(
         if confirmed { MF_CHECKED } else { 0 },
         "Confirmed captions only",
     );
+    add(200, 0, "Read");
+    add(201, 0, "Practice");
     add(2, 0, "Copy caption");
     add(3, 0, "Return to live captions");
     if let Some(keys) = shortcut {
@@ -283,6 +285,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut msg: MSG = zeroed();
     let mut times = UpdateTimes::default();
     let mut confirmed = false;
+    let mut study = crate::study::Study::new()?;
     'outer: loop {
         let mut caption_input = None;
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -367,6 +370,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 _ => {}
             }
         }
+        study.poll(&reader, &history);
         let click = CLICK.replace(-1);
         if click >= 0 {
             match click {
@@ -421,6 +425,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                                 .trim(),
                             );
                         }
+                        200 => study.open(&reader, &history, false, area(bar)),
+                        201 => study.open(&reader, &history, true, area(bar)),
                         3 => review = None,
                         i if i >= 10 => review = history.get(i as usize - 10).cloned(),
                         _ => {}

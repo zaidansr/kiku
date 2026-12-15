@@ -7,6 +7,7 @@ mod live;
 mod paint;
 mod reading;
 mod speech;
+mod study;
 mod translate;
 mod ui;
 mod voice;

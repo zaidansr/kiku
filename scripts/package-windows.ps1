@@ -59,5 +59,16 @@ https://github.com/zaidansr/kiku/releases and compare its SHA256 checksum.
 Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
+
+STUDY IN KIKU
+Open the three-dot menu, then choose Read or Practice.
+Read shows recent captions, newest first. Next and Previous move through them.
+Practice tests word meanings or hiragana. Use the top-right switch to change modes.
+Read this phrase opens the source line. Press Practice to resume your round.
+Retry missed words at the end. The top-left switch changes between samples and your captions.
+Reopen the study window from the toolbar to load fresh captions.
+Study history and scores last only during this session.
+
 "@ | Set-Content "$Destination/READ ME FIRST.txt" -Encoding ascii
 Copy-Item -LiteralPath "$PSScriptRoot/../docs/COMPONENTS.md" -Destination "$Destination/licenses/COMPONENTS.md"
+
