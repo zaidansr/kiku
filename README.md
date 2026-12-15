@@ -10,7 +10,7 @@ Kiku adds a small floating caption window to your Windows desktop. It listens to
 
 [![Watch the Kiku walkthrough showing color-coded Japanese captions over an anime scene](docs/kiku-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
 
-This earlier demo starts at the toolbar. In Beta 3, select **Launch bar** first. See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
+This earlier demo starts at the toolbar. In the current version, select **Launch bar** first. See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kiku-demo.mp4)
 
@@ -55,7 +55,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.3).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.4).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP and choose **Extract All**.
