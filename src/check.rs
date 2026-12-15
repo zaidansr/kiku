@@ -328,6 +328,7 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
         let mut current = paint::LiveCaption::default();
         let mut prior_rows = Vec::new();
         let mut history = Vec::<(String, String)>::new();
+        let mut keys = Vec::new();
         let mut completed = 0;
         let mut draft = false;
         let start = Instant::now();
@@ -345,6 +346,10 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
                 let mut timing = None;
                 let kind = match event {
                     Event::Caption(id, s, end, immediate, trace) if id == round => {
+                        if draft {
+                            keys.pop();
+                        }
+                        keys.push(trace.due);
                         timing = Some(trace);
                         let previous = if draft { history.pop() } else { None };
                         draft = !end;
@@ -363,14 +368,17 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
                             "draft"
                         }
                     }
-                    Event::Preview(id, jp, en)
-                        if id == round && draft && history.last().is_some_and(|r| r.0 == jp) =>
+                    Event::Preview(id, jp, en, due)
+                        if id == round
+                            && draft
+                            && keys.last() == Some(&due)
+                            && history.last().is_some_and(|r| r.0 == jp) =>
                     {
                         history.last_mut().unwrap().1 = en;
                         "preview"
                     }
-                    Event::English(id, jp, en, _) if id == round => {
-                        let row = history.iter_mut().rev().find(|r| r.0 == jp).unwrap();
+                    Event::English(id, _, en, due) if id == round => {
+                        let row = &mut history[keys.iter().position(|k| *k == due).unwrap()];
                         row.1 = en;
                         completed += 1;
                         "English"

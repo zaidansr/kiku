@@ -104,6 +104,66 @@ unsafe fn clipboard(bar: HWND, s: &str) {
     CloseClipboard();
 }
 type Row = (String, String);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CaptionId(usize, Instant);
+#[derive(Clone, Default)]
+struct History {
+    rows: Vec<Row>,
+    ids: Vec<CaptionId>,
+}
+impl History {
+    fn push(&mut self, key: CaptionId, row: Row) {
+        self.ids.push(key);
+        self.rows.push(row);
+        if self.rows.len() > 100 {
+            self.rows.remove(0);
+            self.ids.remove(0);
+        }
+    }
+    fn update(&mut self, key: CaptionId, en: &str) -> bool {
+        let Some(i) = self.ids.iter().rposition(|id| *id == key) else {
+            return false;
+        };
+        if self.rows[i].1 == en {
+            return false;
+        }
+        self.rows[i].1 = en.to_owned();
+        true
+    }
+    fn last_id(&self) -> Option<CaptionId> {
+        self.ids.last().copied()
+    }
+}
+impl std::ops::Deref for History {
+    type Target = [Row];
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+#[test]
+fn repeated_lines_keep_their_identity() {
+    let now = Instant::now();
+    let a = CaptionId(1, now);
+    let b = CaptionId(1, now + Duration::from_secs(1));
+    let mut h = History::default();
+    for key in [a, b] {
+        h.push(key, ("はい".into(), String::new()));
+    }
+    let mut menu = h.clone();
+    assert!(h.update(b, "Yes."));
+    assert!(h.update(a, "Sure."));
+    assert!(!h.update(CaptionId(2, now), "Wrong session"));
+    assert_eq!(h[0].1, "Sure.");
+    assert_eq!(h[1].1, "Yes.");
+    for n in 2..102 {
+        h.push(CaptionId(1, now + Duration::from_secs(n)), Row::default());
+    }
+    assert!(!h.update(a, "Old"));
+    assert!(menu.update(a, "Sure."));
+    assert_eq!(menu[0].1, "Sure.");
+    assert_eq!(menu[1].1, "");
+    assert_eq!(h.len(), 100);
+}
 #[derive(Default)]
 struct UpdateTimes(std::collections::VecDeque<Duration>);
 impl UpdateTimes {
@@ -234,11 +294,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut hide = false;
     let mut level = 0.;
     let mut size = 23f32;
-    let mut history: Vec<Row> = vec![];
+    let mut history = History::default();
 
     let mut layout_log = String::new();
     if report_layout {
-        history.push(("こんにちは".into(), String::new()));
+        history.push(
+            CaptionId(0, Instant::now()),
+            ("こんにちは".into(), String::new()),
+        );
     }
     let mut sidebar = paint::Sidebar::default();
     let mut history_cache = None;
@@ -264,7 +327,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     if overlay {
         shortcut = register_shortcut();
     }
-    let mut session_first = 0;
+    let mut clip_indices = std::collections::HashMap::new();
+    let mut pending_stars = std::collections::HashMap::<String, CaptionId>::new();
+    let mut shown_id: Option<CaptionId> = None;
+    let mut draft = false;
+    let mut review_id: Option<CaptionId> = None;
     if !overlay {
         study.welcome(screen)
     }
@@ -281,7 +348,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut library = crate::transcripts::Library::new()?;
     let mut menu = crate::menu::Menu::new()?;
     let mut hover = Control::None;
-    let mut menu_history = Vec::new();
+    let mut menu_history = History::default();
     let mut bookmarks = crate::transcripts::Bookmarks::default();
     let mut bookmark_state = None;
     let mut notice: Option<(Instant, String)> = None;
@@ -314,6 +381,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         }
         // Use the caption visible at click time, before consuming newer recognition results.
         let click = CLICK.replace(-1);
+        let clicked_id = review_id.or(shown_id);
         let mut clicked_row = (paint::control(click) == Control::Bookmark)
             .then(|| review.as_ref().unwrap_or(&shown).clone());
         let id = live.id();
@@ -340,11 +408,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     if confirmed && !end {
                         continue;
                     }
-                    if s != shown.0 {
+                    let key = CaptionId(n, timing.due);
+                    shown_id = Some(key);
+                    if s != shown.0 || !draft {
                         caption_input = Some(timing.due);
                         changed |= review.is_none();
                         shown = (s, String::new());
                     }
+                    draft = !end;
                     if let Some(en) = immediate {
                         changed |= review.is_none() && shown.1 != en;
                         shown.1 = en;
@@ -359,32 +430,43 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             dirty = true;
                         }
                         if study.record {
-                            if let Err(e) = study.archive.record(&shown, &timing.audio) {
-                                study.record = false;
-                                error(&format!("Audio saving stopped. {e}"))
+                            match study.archive.record(&shown, &timing.audio) {
+                                Ok(index) => {
+                                    clip_indices.insert(key, index);
+                                }
+                                Err(e) => {
+                                    study.record = false;
+                                    error(&format!("Audio saving stopped. {e}"))
+                                }
                             }
                         }
-                        history.push(shown.clone());
-                        if history.len() > 100 {
-                            history.remove(0);
-                        }
+                        history.push(key, shown.clone());
                     }
                 }
-                Event::Preview(n, source, s)
-                    if !confirmed && n == id && live.translate() && shown.0 == source =>
+                Event::Preview(n, source, s, due)
+                    if !confirmed
+                        && n == id
+                        && live.translate()
+                        && draft
+                        && shown_id == Some(CaptionId(n, due))
+                        && shown.0 == source =>
                 {
                     changed |= review.is_none() && shown.1 != s;
                     shown.1 = s;
                 }
                 Event::English(n, source, s, due) if n == id => {
+                    let key = CaptionId(n, due);
                     if let Some(row) = clicked_row
                         .as_mut()
-                        .filter(|r| r.0 == source && r.1.is_empty())
+                        .filter(|r| clicked_id == Some(key) && r.0 == source)
                     {
                         row.1 = s.clone();
                     }
-                    if let Err(e) = bookmarks.fill_english(&source, &s, &reader) {
-                        error(&format!("Could not update a bookmarked meaning. {e}"))
+                    if pending_stars.get(&source) == Some(&key) {
+                        pending_stars.remove(&source);
+                        if let Err(e) = bookmarks.fill_english(&source, &s, &reader) {
+                            error(&format!("Could not update a bookmarked meaning. {e}"))
+                        }
                     }
                     if recorder.active() {
                         if let Err(e) = recorder.translate(due, &s) {
@@ -393,20 +475,22 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             error(&format!("Transcript recording stopped. {e}"));
                         }
                     }
-                    if study.record {
-                        if let Err(e) = study.archive.translate(&source, &s, session_first) {
+                    if let Some(index) = clip_indices.remove(&key) {
+                        if let Err(e) = study.archive.translate(index, &s) {
                             study.record = false;
                             error(&format!("Audio saving stopped. {e}"))
                         }
                     }
-                    if shown.0 == source {
+                    if shown_id == Some(key) {
                         changed |= shown.1 != s;
                         shown.1 = s.clone();
                     }
-                    if let Some(row) = history.iter_mut().rev().find(|r| r.0 == source) {
+                    if let Some(row) = review.as_mut().filter(|_| review_id == Some(key)) {
                         changed |= row.1 != s;
-                        row.1 = s;
+                        row.1 = s.clone();
                     }
+                    changed |= history.update(key, &s);
+                    menu_history.update(key, &s);
                 }
                 Event::TranslationUnavailable(n) if n == id && live.translate() => {
                     live.flip();
@@ -460,10 +544,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     if live.id() == 0 {
                         times = UpdateTimes::default();
-                        session_first = study.archive.clips.len();
+                        clip_indices.clear();
+                        pending_stars.clear();
                         live.start();
                         review = None;
+                        review_id = None;
                         shown = Row::default();
+                        shown_id = None;
+                        draft = false;
                         last = None;
                     } else if hit == Control::Listen {
                         live.stop();
@@ -491,6 +579,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         8 => {
                             confirmed = !confirmed;
                             if confirmed {
+                                shown_id = history.last_id();
+                                draft = false;
                                 shown = history.last().cloned().unwrap_or_default();
                             }
                         }
@@ -544,8 +634,15 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             }
                             study.open(&reader, &history, mode == 201, area(bar))
                         }
-                        3 => review = None,
-                        i if i >= 10 => review = menu_history.get(i as usize - 10).cloned(),
+                        3 => {
+                            review = None;
+                            review_id = None;
+                        }
+                        i if i >= 10 => {
+                            let i = i as usize - 10;
+                            review = menu_history.get(i).cloned();
+                            review_id = menu_history.ids.get(i).copied();
+                        }
                         _ => {}
                     }
                 }
@@ -553,6 +650,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     if let Some(row) = clicked_row.filter(|r| !r.0.is_empty()) {
                         match bookmarks.toggle(&row, &reader) {
                             Ok(added) => {
+                                pending_stars.remove(&row.0);
+                                if added && row.1.is_empty() {
+                                    if let Some(key) = clicked_id {
+                                        pending_stars.insert(row.0.clone(), key);
+                                    }
+                                }
                                 notice = Some((
                                     Instant::now(),
                                     if added { "Bookmarked" } else { "Removed" }.into(),
@@ -581,7 +684,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 dirty = true;
                 hide = false;
                 review = None;
+                review_id = None;
                 shown = Row::default();
+                shown_id = None;
+                draft = false;
                 last = None;
                 history_cache = None;
             }
@@ -615,6 +721,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         if last.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
             last = None;
             shown = Row::default();
+            shown_id = None;
+            draft = false;
             changed = true;
         }
         let mut rect = zeroed();
@@ -728,7 +836,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 .iter()
                 .rev()
                 .skip(usize::from(
-                    history.last().is_some_and(|old| old.0 == row.0),
+                    shown_id.is_some() && shown_id == history.last_id(),
                 ))
                 .take(((bottom - top).max(0) / 90 + 1) as usize)
                 .cloned()

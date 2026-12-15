@@ -99,23 +99,21 @@ impl Archive {
         a.clips.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(a)
     }
-    pub fn record(&mut self, row: &Row, x: &[f32]) -> Result<()> {
+    pub fn record(&mut self, row: &Row, x: &[f32]) -> Result<usize> {
         ensure!(
             self.clips.len() < 1000,
             "1,000 saved clips. Delete some clips before saving more."
         );
         let path = save(&folder()?, row, x)?;
         self.clips.push((path, row.clone()));
-        Ok(())
+        Ok(self.clips.len() - 1)
     }
-    pub fn translate(&mut self, line: &str, en: &str, first: usize) -> Result<()> {
-        if let Some((path, row)) = self
+    pub fn translate(&mut self, index: usize, en: &str) -> Result<()> {
+        let (path, row) = self
             .clips
-            .iter_mut()
-            .skip(first)
-            .rev()
-            .find(|(_, r)| r.0 == line && r.1.is_empty())
-        {
+            .get_mut(index)
+            .ok_or_else(|| anyhow::anyhow!("Audio clip is unavailable"))?;
+        if !en.is_empty() && row.1 != en {
             fs::write(path.with_extension("en"), en)?;
             row.1 = en.to_string();
         }
@@ -174,7 +172,13 @@ fn clip_round_trip() {
         read(&a.clips[0].0, true).unwrap().1,
         [0, 0, 255, 63, 1, 192]
     );
-    a.translate("海", "sea", 0).unwrap();
+    let duplicate = save(&root, &("海".into(), String::new()), &[0.1]).unwrap();
+    a.clips
+        .push((duplicate.clone(), ("海".into(), String::new())));
+    a.translate(1, "ocean").unwrap();
+    a.translate(0, "sea").unwrap();
+    assert_eq!(read(&duplicate, true).unwrap().0 .1, "ocean");
+    a.delete(1).unwrap();
     let (row, pcm) = read(&path, true).unwrap();
     assert_eq!(row.1, "sea");
     assert_eq!(pcm.len(), 6);

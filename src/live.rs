@@ -17,7 +17,7 @@ pub enum Event {
     Level(usize, f32),
     Caption(usize, String, bool, Option<String>, Timing),
     English(usize, String, String, Instant),
-    Preview(usize, String, String),
+    Preview(usize, String, String, Instant),
     TranslationUnavailable(usize),
 }
 pub struct Timing {
@@ -160,7 +160,7 @@ impl Live {
                         }
                         match result {
                             Ok(en) if !final_line && !en.is_empty() => {
-                                let _ = results.send(Event::Preview(id, line.clone(), en.clone()));
+                                let _ = results.send(Event::Preview(id, line, en, due));
                                 if bar != 0 {
                                     unsafe {
                                         windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
