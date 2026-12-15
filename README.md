@@ -10,18 +10,19 @@ Kiku adds a small floating caption window to your Windows desktop. It listens to
 
 [![Watch the Kiku walkthrough showing color-coded Japanese captions over an anime scene](docs/kiku-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
 
-See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
+This earlier demo starts at the toolbar. In Beta 3, select **Launch bar** first. See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kiku-demo.mp4)
 
-## Read and Practice in the Windows app
+## Choose how to study
 
-Open **•••** on the Kiku toolbar and choose **Read** or **Practice**.
+![Kiku Home with Launch bar, Flashcards, Revision and a recording switch](docs/kiku-home.png)
 
-- **Read** shows recent captions, newest first. Use Previous and Next to review the Japanese, hiragana, pronunciation, word meanings, and available English translations.
-- **Practice** quizzes you on up to 15 words from those captions. Switch between Meaning and Hiragana at the top right. Choose **Read this phrase** for context and **Practice** to return to the same question. Retry missed words at the end.
+- **Launch bar** opens the floating captions. Choose **Listen** to start. Closing the bar stops listening and takes you home.
+- **Flashcards** shows one word at a time. Reveal the answer and choose **Got it** or **Study again**. Retry missed cards, or switch to **Quiz** for multiple-choice questions.
+- **Revision** lets you revisit recent captions, switch to six sample phrases, or replay and delete your saved clips. Use the source switch at the top left to cycle through the available sets.
 
-Kiku starts with six sample phrases if you haven’t listened yet. Use the top-left switch to change between samples and your captions. Reopen either mode from the toolbar to pick up new captions. Changing the quiz type or source starts a new round. Scores and history are kept in memory for the current session.
+To keep clips, enable **Save audio for revision** on Home before launching the bar. Look for **REC** while listening. Returning Home resets the switch. Saving stops at 1,000 clips. Delete a saved clip to make room.
 
 You can also [read the samples](https://zaidansr.github.io/kiku/#read) or [practice online](https://zaidansr.github.io/kiku/#practice) without installing Kiku. Your Windows captions stay on your computer.
 
@@ -39,7 +40,7 @@ Matching colors help you follow a word through the rows. The English sentence re
 
 These steps apply to a fully prepared Windows app folder.
 
-1. Open Kiku and wait for **Ready**.
+1. Open Kiku, choose **Launch bar**, and wait for **Ready**.
 2. Play a show with Japanese audio.
 3. Click **Listen**.
 4. Drag the left side of the bar wherever you want the captions.
@@ -54,12 +55,12 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.2).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.3).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP and choose **Extract All**.
 3. Open the extracted folder and double-click **Start Kiku.cmd**.
-4. Wait for **Ready**, play Japanese audio, and click **Listen**.
+4. Choose **Launch bar**, wait for **Ready**, play Japanese audio, and click **Listen**.
 
 Keep the extracted folders together. No Python, Rust, API key, or separate model download is needed. Close Kiku and delete the folder to uninstall.
 
@@ -77,7 +78,7 @@ There is also an experimental Edge extension for Netflix. It adds readings and m
 
 ## Privacy
 
-The current app processes audio and text on your computer. It does not save recordings. Recent captions stay in memory while the app is open. It listens to the default sound output, so audio from other apps may also appear in the captions.
+The current app processes audio and text on your computer. Recording is off by default. With saving enabled, Kiku stores short audio clips for confirmed captions, including the transcript and available translation, in `%LOCALAPPDATA%\Kiku\Revision`. Unrecognized speech and unfinished lines can be missed. Saved clips remain after uninstall. Delete individual clips in Revision, or close Kiku and remove that folder to erase the entire library. It listens to the default sound output, so audio from other apps may also appear in the captions.
 
 ## Help improve Kiku
 
