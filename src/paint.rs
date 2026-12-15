@@ -760,13 +760,15 @@ unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (
     let mut size = requested;
     let (spans, rows, fonts) = loop {
         let fonts = [size, size * 0.84, size * 0.78, size * 0.68];
+        let max_span = (width as f32 - 8.).max(1.);
         let spans: Vec<f32> = words
             .iter()
             .map(|w| {
-                (0..4)
+                ((0..4)
                     .map(|j| probe.text(&w[j], 0., 0., fonts[j], 0, j == 0, true))
                     .fold(0., f32::max)
-                    + size * 0.57
+                    + size * 0.57)
+                    .min(max_span)
             })
             .collect();
         let mut rows = vec![];
@@ -805,11 +807,18 @@ unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (
         let mut x = (width as f32 - used) / 2.;
         for i in start..end {
             for j in 0..4 {
+                let mut font = fonts[j];
+                if spans[i] >= (width as f32 - 8.) {
+                    // Keep short fields at their original size. Only the field
+                    // that exceeded a full row needs to be fitted.
+                    let actual = c.text(&words[i][j], 0., 0., font, 0, j == 0, true);
+                    font *= ((spans[i] - size * 0.57).max(1.) / actual.max(1.)).min(1.);
+                }
                 c.text(
                     &words[i][j],
                     x + spans[i] / 2.,
                     y + step * j as f32,
-                    fonts[j],
+                    font,
                     palette[i % 6],
                     j == 0,
                     true,
@@ -822,32 +831,95 @@ unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (
     (c, step, fonts[2])
 }
 
+// Keep shaping work local to a single line, even for unspaced names and
+// long translations. All indexes used for slicing are UTF-8 boundaries.
+fn wrap_lines<'a>(text: &'a str, guess: usize, mut fits: impl FnMut(&str) -> bool) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    for paragraph in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut rest = paragraph;
+        let step = guess.max(1);
+        // Short sentences are by far the most common case.
+        if rest.len() <= step * 2 && fits(rest) {
+            lines.push(rest);
+            continue;
+        }
+        let mut boundaries = vec![0];
+        while !rest.is_empty() {
+            boundaries.truncate(1);
+            let mut chars = rest.char_indices();
+            let mut low = 0;
+            let mut high;
+            let mut size = step;
+            loop {
+                for (i, c) in chars.by_ref().take(size) {
+                    boundaries.push(i + c.len_utf8());
+                }
+                high = boundaries.len() - 1;
+                let prefix = &rest[..boundaries[high]];
+                if !fits(prefix) {
+                    break;
+                }
+                low = high;
+                if prefix.len() == rest.len() {
+                    break;
+                }
+                size *= 2;
+            }
+            // Probe whole words first. Only split a token if it cannot fit by itself.
+            let max = boundaries[high];
+            let mut end = if low == high { max } else { 0 };
+            if end == 0 {
+                let stops = rest[..max]
+                    .match_indices(char::is_whitespace)
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
+                let count = stops.partition_point(|&i| i <= boundaries[low] || fits(&rest[..i]));
+                if count > 0 {
+                    end = stops[count - 1];
+                }
+            }
+            if end == 0 {
+                while high > low + 1 {
+                    let mid = low + (high - low) / 2;
+                    if fits(&rest[..boundaries[mid]]) {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                end = boundaries[low.max(1)];
+            }
+            lines.push(rest[..end].trim_end());
+            rest = rest[end..].trim_start();
+        }
+    }
+    lines
+}
+
 unsafe fn with_english(base: &Canvas, en: &str, step: f32, font: f32) -> Canvas {
     let width = base.w;
-    let mut lines = Vec::new();
-    let mut rest = en.trim();
-    while !rest.is_empty() {
-        let mut cut = rest.len();
-        while base.text(&rest[..cut], 0., 0., font, 0, true, true) > width as f32 - 20. {
-            let Some(i) = rest[..cut].rfind(' ') else {
-                break;
-            };
-            cut = i;
-        }
-        lines.push(&rest[..cut]);
-        rest = rest[cut..].trim_start();
-    }
+    let available = (width as f32 - 20.).max(1.);
+    let lines = wrap_lines(en, (available / (font * 0.5)).ceil() as usize, |s| {
+        base.text(s, 0., 0., font, 0, true, true) <= available
+    });
     let mut c = Canvas::new(width, base.h + (lines.len() as f32 * step).ceil() as i32);
     c.paper = base.paper;
     GdipFlush(base.g, 1);
     GdipDrawImageRectI(c.g, base.b.cast(), 0, 0, width, base.h);
     let mut y = base.h as f32 + step / 2.;
     for line in lines {
+        // wrap_lines forces progress on an individually oversized character.
+        let fitted = if line.chars().nth(1).is_none() {
+            let actual = c.text(line, 0., 0., font, 0, true, true);
+            font * (available / actual.max(1.)).min(1.)
+        } else {
+            font
+        };
         c.text(
-            &line,
+            line,
             width as f32 / 2.,
             y - 6.,
-            font,
+            fitted,
             if base.paper { 0xff172d38 } else { 0xffffffff },
             true,
             true,
@@ -1089,6 +1161,104 @@ fn sidebar_has_transparent_space_between_words() {
                 GdipFlush(c.g, 1);
             }
             println!("reset={reset} mean {:?}", start.elapsed() / 20);
+        }
+    }
+}
+#[test]
+#[ignore = "Measures GDI+ translation rendering with fresh glyphs"]
+fn wrap_throughput() {
+    unsafe {
+        init();
+        let base = Canvas::new(480, 140);
+        let short = "What are you doing?";
+        let long="I didn't realize how late it was until I saw the last train disappear down the track. If we walk back through the park, we'll reach the old station before the next bus arrives, and we can still meet the others for dinner.";
+        for text in [short, long] {
+            let mut samples = vec![];
+            for _ in 0..12 {
+                PATHS.with_borrow_mut(|cache| cache.clear());
+                let t = std::time::Instant::now();
+                let image = with_english(&base, text, 32., 18.);
+                GdipFlush(image.g, 1);
+                samples.push(t.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            println!(
+                "WRAP chars={} median={}us p95={}us",
+                text.chars().count(),
+                samples[6],
+                samples[11]
+            );
+        }
+    }
+}
+#[test]
+fn wrapping_respects_words_and_utf8_boundaries() {
+    let split = |s: &str| {
+        wrap_lines(s, 3, |part| part.chars().count() <= 5)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(split("  now   and then "), ["now", "and", "then"]);
+    assert_eq!(split("a\nline"), ["a", "line"]);
+    assert_eq!(split("明日東京へ行こう"), ["明日東京へ", "行こう"]);
+    assert_eq!(split("ééééé👏👏👏"), ["ééééé", "👏👏👏"]);
+    assert!(split(" \t ").is_empty());
+    assert_eq!(wrap_lines("日本語", 0, |_| false), ["日", "本", "語"]);
+    let long = "A typical sentence about a train. ".repeat(100);
+    let mut work = 0;
+    let rows = wrap_lines(&long, 15, |part| {
+        work += part.len();
+        part.len() <= 26
+    });
+    assert!(rows.iter().all(|line| !line.is_empty() && line.len() <= 26));
+    assert_eq!(rows.join(" "), long.trim());
+    assert!(work < long.len() * 20, "unbounded shaping: {work}");
+}
+#[test]
+fn long_fields_stay_inside_paper_and_overlay() {
+    unsafe {
+        init();
+        let word = [
+            "駅".to_string(),
+            "えき".to_string(),
+            "eki".to_string(),
+            "W".repeat(65),
+        ];
+        for paper in [true, false] {
+            for width in [198, 480] {
+                let (base, step, font) = readings(std::slice::from_ref(&word), width, 23., paper);
+                let text = format!("{}  —  {}  now.", "W".repeat(63), "長い文章です".repeat(5));
+                let lines = wrap_lines(&text, 20, |part| {
+                    base.text(part, 0., 0., font, 0, true, true) <= width as f32 - 20.
+                });
+                assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""));
+                assert!(lines.len() > 1);
+                for line in &lines {
+                    assert!(base.text(line, 0., 0., font, 0, true, true) <= width as f32 - 20.)
+                }
+                let rendered = with_english(&base, &text, step, font);
+                GdipFlush(rendered.g, 1);
+                let pixels =
+                    std::slice::from_raw_parts(rendered.pixels, (width * rendered.h * 4) as usize);
+                let stride = width as usize * 4;
+                for row in pixels.chunks_exact(stride) {
+                    assert_eq!(row[3], 0);
+                    assert_eq!(row[stride - 1], 0);
+                }
+                for (top, n) in [(0, 4), (base.h, lines.len())] {
+                    for i in 0..n {
+                        let a = top as usize + (i as f32 * step) as usize;
+                        let b = a + step.floor() as usize;
+                        assert!(
+                            pixels[a * stride..b * stride]
+                                .chunks_exact(4)
+                                .any(|p| p[3] > 0),
+                            "missing ink in row {i}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
