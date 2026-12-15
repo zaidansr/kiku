@@ -17,9 +17,9 @@ const H: i32 = 482;
 const INK: u32 = 0xff172d38;
 const GREEN: u32 = 0xff126857;
 const DIM: u32 = 0xff465961;
-const BG: u32 = 0xfffffaf0;
-const BUTTON: u32 = 0xffeee9dd;
-const CORAL: u32 = 0xffcc402f;
+const BG: u32 = 0xfff8f8f5;
+const BUTTON: u32 = 0xffecefeb;
+const CORAL: u32 = 0xffdf493e;
 type Row = (String, String);
 type Phrase = (Vec<Word>, String);
 fn samples() -> Vec<Phrase> {
@@ -223,7 +223,7 @@ impl Book {
         }
     }
 }
-thread_local! {static HOME:Cell<bool>=const{Cell::new(false)};static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+thread_local! {static KEY:Cell<usize>=const{Cell::new(0)};static HOVER:Cell<(i32,i32)>=const{Cell::new((-1,-1))};static HOME:Cell<bool>=const{Cell::new(false)};static HIT:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
 unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_CLOSE => {
@@ -234,9 +234,13 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             HIT.set(Some((541, 30)));
             0
         }
+        WM_KEYDOWN => {
+            KEY.set(w);
+            0
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
-            if y < 56 && x < 460 && HOME.get() {
+            if (y < 56 && x < 460 && HOME.get()) || y < 9 || x < 8 || x > 566 {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if y < 54 && x >= 520 {
                 HIT.set(Some((541, 30)));
@@ -248,6 +252,10 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         _ => DefWindowProcW(h, m, w, l),
     }
 }
+fn hovering(x: f32, y: f32, w: f32, h: f32) -> bool {
+    let (px, py) = HOVER.get();
+    px as f32 >= x && py as f32 >= y && (px as f32) < x + w && (py as f32) < y + h
+}
 pub struct Study {
     hwnd: HWND,
     pub archive: crate::archive::Archive,
@@ -256,6 +264,7 @@ pub struct Study {
     cards_view: bool,
     revealed: bool,
     library: bool,
+    transcript: bool,
     links: Vec<usize>,
     book: Book,
     sample: bool,
@@ -264,6 +273,7 @@ pub struct Study {
 pub enum Action {
     None,
     Launch,
+    Transcripts,
     Home,
     Quit,
 }
@@ -277,101 +287,160 @@ impl Study {
         self.draw().show(self.hwnd, x, y);
         SetForegroundWindow(self.hwnd);
     }
+    pub unsafe fn hide_window(&self) {
+        ShowWindow(self.hwnd, SW_HIDE);
+    }
+    pub unsafe fn open_transcript(&mut self, r: &Reader, rows: &[Row], area: RECT) {
+        self.archive.stop();
+        self.home_view = false;
+        self.cards_view = false;
+        let reversed: Vec<Row> = rows.iter().rev().cloned().collect();
+        self.load(r, &reversed, false);
+        self.transcript = true;
+        self.library = false;
+        self.book.practice = false;
+        let x = area.left + (area.right - area.left - W).max(0) / 2;
+        let y = area.top + (area.bottom - area.top - H).max(0) / 2;
+        self.draw().show(self.hwnd, x, y);
+        SetForegroundWindow(self.hwnd);
+    }
     unsafe fn dashboard(&self) -> Canvas {
         let c = Canvas::paper(W, H);
         c.background(BG);
-        c.brand(25., 17., 38., 0.);
-        c.left("Kiku", 73., 35., 27., INK, true);
-        c.pill(146., 23., 64., 25., 0xffd9efe3);
-        c.text("BETA", 178., 35., 11., GREEN, true, false);
+        c.brand(24., 18., 34., 0.);
+        c.left("Kiku", 69., 35., 25., INK, true);
+        c.left("Your listening workspace", 140., 36., 12., DIM, false);
         c.text("−", 493., 33., 23., DIM, false, false);
         c.text("×", 541., 33., 24., INK, false, false);
-        c.coast(282, 60);
-        c.left("Live captions", 25., 106., 32., INK, true);
-        c.left("Learn Japanese as you watch.", 26., 142., 16., DIM, false);
-        c.pill(25., 168., 170., 43., 0xffaa3327);
-        c.pill(25., 165., 170., 43., CORAL);
-        c.text("Launch bar   →", 110., 186., 16., 0xffffffff, true, false);
-        for (x, title, subtitle, fill, accent) in [
-            (
-                24.,
-                "Flashcards",
-                "Flip a card or take a quiz.",
-                0xffffe3b4,
-                0xff92551a,
-            ),
-            (
-                294.,
-                "Revision",
-                "Read and replay captions.",
-                0xffd9efe3,
-                GREEN,
-            ),
-        ] {
-            c.rounded(x, 234., 256., 116., 19., fill);
-            if x < 100. {
-                c.rounded(x + 23., 249., 23., 16., 4., accent);
-                c.rounded(x + 18., 254., 23., 16., 4., fill);
-                c.rounded(x + 19., 255., 21., 14., 3., accent);
-                c.rounded(x + 21., 257., 17., 10., 2., fill);
+        c.rounded(
+            24.,
+            76.,
+            526.,
+            144.,
+            17.,
+            if hovering(24., 76., 526., 144.) {
+                0xff213e47
             } else {
-                for (i, h) in [8., 16., 23., 13., 8.].iter().enumerate() {
-                    c.rounded(x + 20. + i as f32 * 5., 260. - h / 2., 3., *h, 1.4, accent);
+                INK
+            },
+        );
+        c.left("Live Japanese captions", 44., 110., 25., 0xffffffff, true);
+        c.left(
+            "Use Record on the bar to save a transcript.",
+            44.,
+            141.,
+            14.,
+            0xffd1dedc,
+            false,
+        );
+        c.rounded(44., 167., 151., 34., 9., 0xfff5f8f3);
+        c.text("Launch bar  →", 119., 184., 14., INK, true, false);
+        for (i, h) in [9., 19., 34., 45., 24., 17., 31., 13., 8.]
+            .iter()
+            .enumerate()
+        {
+            c.rounded(
+                411. + i as f32 * 10.,
+                183. - h / 2.,
+                4.,
+                *h,
+                2.,
+                if i % 3 == 1 { 0xffffb49e } else { 0xffa4d6c8 },
+            );
+        }
+        for (x, title, desc, count) in [
+            (24., "Flashcards", "Recall a word. Keep what sticks.", "01"),
+            (294., "Revision", "Revisit a phrase in context.", "02"),
+        ] {
+            c.rounded(x, 234., 256., 116., 15., 0xffdce3df);
+            c.rounded(
+                x + 1.,
+                235.,
+                254.,
+                114.,
+                14.,
+                if hovering(x, 234., 256., 116.) {
+                    0xffeef4f0
+                } else {
+                    0xffffffff
+                },
+            );
+            c.rounded(x + 17., 250., 31., 31., 8., 0xffe5f0eb);
+            if x < 100. {
+                c.rounded(x + 27., 257., 14., 16., 3., GREEN);
+                c.rounded(x + 22., 262., 15., 13., 3., 0xffe5f0eb);
+                c.rounded(x + 23., 263., 13., 11., 2., GREEN);
+                c.rounded(x + 25., 265., 9., 7., 1., 0xffe5f0eb);
+            } else {
+                for i in 0..3 {
+                    c.rounded(
+                        x + 24.,
+                        258. + i as f32 * 6.,
+                        17. - i as f32 * 3.,
+                        2.,
+                        1.,
+                        GREEN,
+                    );
                 }
             }
-            c.text("↗", x + 225., 260., 20., INK, true, false);
-            c.left(title, x + 20., 292., 23., INK, true);
-            c.left(subtitle, x + 20., 323., 15., INK, false);
+            c.text(count, x + 224., 263., 12., 0xff7a8b8a, false, false);
+            c.left(title, x + 17., 299., 21., INK, true);
+            c.left(desc, x + 17., 328., 13., DIM, false);
         }
-        c.rounded(24., 364., 526., 94., 18., 0xffe5dfd1);
-        c.rounded(25., 365., 524., 92., 17., 0xfffffefa);
-        c.left("Save audio for revision", 44., 391., 17., INK, true);
+        c.rounded(
+            24.,
+            359.,
+            526.,
+            34.,
+            9.,
+            if hovering(24., 359., 526., 34.) {
+                0xffe4eeea
+            } else {
+                0xffedf1ed
+            },
+        );
+        c.left("Transcripts", 43., 376., 15., INK, true);
+        c.left("Saved listening sessions", 149., 376., 13., DIM, false);
+        c.text("Open library  →", 479., 376., 13., GREEN, true, false);
+        c.left("Keep audio clips", 25., 418., 15., INK, true);
+        c.left(
+            "Optional · saved only on this PC",
+            25.,
+            443.,
+            12.,
+            DIM,
+            false,
+        );
         c.text(
-            &format!("{} saved", self.archive.clips.len()),
-            390.,
-            391.,
-            14.,
+            &format!("{} clips", self.archive.clips.len()),
+            395.,
+            425.,
+            13.,
             DIM,
             false,
             false,
         );
         c.pill(
-            451.,
-            376.,
-            78.,
+            457.,
+            408.,
+            72.,
             30.,
-            if self.record { GREEN } else { 0xffeae6db },
+            if self.record { GREEN } else { 0xffdde4df },
         );
         c.pill(
-            if self.record { 503. } else { 455. },
-            380.,
+            if self.record { 503. } else { 461. },
+            412.,
             22.,
             22.,
             0xffffffff,
         );
         c.text(
-            if self.record { "ON" } else { "OFF" },
-            if self.record { 477. } else { 501. },
-            391.,
-            12.,
-            if self.record { 0xffffffff } else { INK },
+            if self.record { "On" } else { "Off" },
+            if self.record { 479. } else { 507. },
+            424.,
+            11.,
+            if self.record { 0xffffffff } else { DIM },
             true,
-            false,
-        );
-        c.left(
-            "Keep short clips on this PC while listening.",
-            44.,
-            419.,
-            14.,
-            DIM,
-            false,
-        );
-        c.left(
-            "Clips may include sound from other apps.",
-            44.,
-            439.,
-            14.,
-            DIM,
             false,
         );
         c
@@ -407,12 +476,19 @@ impl Study {
             c.text(s, x, y, z * (484. / w.max(1.)).min(1.), col, true, true);
         };
         let button = |s: &str, x: f32, w: f32, col| {
-            c.pill(
+            c.rounded(
                 x,
                 411.,
                 w,
                 50.,
-                if col == GREEN { 0xffdf4534 } else { BUTTON },
+                12.,
+                if col == GREEN {
+                    GREEN
+                } else if hovering(x, 411., w, 50.) {
+                    0xffdce8e2
+                } else {
+                    BUTTON
+                },
             );
             c.text(
                 s,
@@ -432,15 +508,16 @@ impl Study {
                 16.,
                 DIM,
             );
-            c.rounded(30., 129., 514., 260., 20., 0xffefc995);
-            c.rounded(30., 124., 514., 260., 20., 0xffffe3b4);
-            c.pill(53., 145., 468., 5., 0xfff5cd92);
+            c.rounded(30., 127., 514., 260., 16., 0xffe0e7e2);
+            c.rounded(30., 124., 514., 260., 16., 0xffffffff);
+            c.left("RECALL", 53., 151., 11., DIM, true);
+            c.pill(53., 177., 468., 3., 0xffe7ece8);
             c.pill(
                 53.,
-                145.,
+                177.,
                 (468. * (b.pos + 1) as f32 / b.deck.len() as f32).max(5.),
-                5.,
-                CORAL,
+                3.,
+                GREEN,
             );
             text(
                 &w[0],
@@ -515,6 +592,7 @@ impl Study {
         wc.lpfnWndProc = Some(handler);
         wc.lpszClassName = name.as_ptr();
         wc.hInstance = GetModuleHandleW(null());
+        wc.hIcon = crate::paint::app_icon();
         wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
@@ -540,6 +618,7 @@ impl Study {
             cards_view: false,
             revealed: false,
             library: false,
+            transcript: false,
             links: vec![],
             book: Book::default(),
             sample: false,
@@ -548,6 +627,7 @@ impl Study {
     }
     fn load(&mut self, r: &Reader, history: &[Row], sample: bool) {
         self.library = false;
+        self.transcript = false;
         self.links.clear();
         self.revealed = false;
         self.source = history.to_vec();
@@ -588,7 +668,36 @@ impl Study {
         SetForegroundWindow(self.hwnd);
     }
     pub unsafe fn poll(&mut self, r: &Reader, history: &[Row]) -> Action {
+        let key = KEY.replace(0);
+        if key != 0 && !self.home_view {
+            match key {
+                0x48 => return Action::Home,
+                0x20 | 0x0d if self.cards_view => {
+                    HIT.set(Some((if self.revealed { 470 } else { 280 }, 434)))
+                }
+                0x20 | 0x0d if self.book.practice && self.book.pick.is_some() => {
+                    HIT.set(Some((470, 434)))
+                }
+                0x25 if !self.book.practice && !self.cards_view => HIT.set(Some((80, 434))),
+                0x27 if !self.book.practice && !self.cards_view => HIT.set(Some((470, 434))),
+                n @ 0x31..=0x34 if self.book.practice => {
+                    let i = (n - 0x31) as i32;
+                    HIT.set(Some((40 + 268 * (i % 2), 233 + 60 * (i / 2))));
+                }
+                _ => {}
+            }
+        }
         let Some((x, y)) = HIT.take() else {
+            if IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 {
+                let mut point = std::mem::zeroed();
+                let mut rect = std::mem::zeroed();
+                GetCursorPos(&mut point);
+                GetWindowRect(self.hwnd, &mut rect);
+                let next = (point.x - rect.left, point.y - rect.top);
+                if HOVER.replace(next) != next {
+                    self.draw().show(self.hwnd, rect.left, rect.top);
+                }
+            }
             return Action::None;
         };
         if IsWindowVisible(self.hwnd) == 0 {
@@ -612,7 +721,11 @@ impl Study {
                     ShowWindow(self.hwnd, SW_HIDE);
                     return Action::Launch;
                 }
-                if (364..458).contains(&y) {
+                if (359..393).contains(&y) {
+                    self.hide_window();
+                    return Action::Transcripts;
+                }
+                if (403..461).contains(&y) {
                     self.record = !self.record
                 }
                 if (234..350).contains(&y) {
@@ -651,6 +764,17 @@ impl Study {
                 self.cards_view = false;
                 self.book.practice = true
             }
+        } else if self.transcript && (65..104).contains(&y) && (22..182).contains(&x) {
+            self.hide_window();
+            return Action::Transcripts;
+        } else if !self.library
+            && !self.cards_view
+            && !self.book.practice
+            && (65..104).contains(&y)
+            && (190..385).contains(&x)
+        {
+            self.hide_window();
+            return Action::Transcripts;
         } else if (65..104).contains(&y) && (22..181).contains(&x) {
             if history.is_empty() && self.archive.clips.is_empty() {
                 MessageBoxW(self.hwnd,wide("Launch the bar and click Listen to collect captions. Enable Save audio on Home to keep clips.").as_ptr(),wide("Sample phrases").as_ptr(),MB_OK|MB_ICONINFORMATION);
@@ -725,13 +849,18 @@ impl Study {
             let fill = if y < 55. && color == GREEN {
                 INK
             } else if y >= 410. && color == GREEN {
-                0xffdf4534
+                GREEN
             } else if y == 65. && color == BUTTON {
-                0xffd9efe3
+                0xffe4efea
             } else {
                 color
             };
-            c.pill(x, y, w, h, fill);
+            let fill = if hovering(x, y, w, h) && color == BUTTON {
+                0xffdce8e2
+            } else {
+                fill
+            };
+            c.rounded(x, y, w, h, if y < 55. { 9. } else { 12. }, fill);
             let width = c.text(s, -5000., -100., 16., 0, true, true);
             let size = 16. * ((w - 22.) / width.max(1.)).min(1.);
             c.text(
@@ -775,12 +904,14 @@ impl Study {
         );
         label("×", 545., 31., 24., INK, 30.);
         btn(
-            if self.library {
-                "Saved  ⇄"
+            if self.transcript {
+                "‹ Transcripts"
+            } else if self.library {
+                "Audio clips  ⇄"
             } else if self.sample {
                 "Samples  ⇄"
             } else {
-                "My captions  ⇄"
+                "Recent captions  ⇄"
             },
             22.,
             65.,
@@ -793,6 +924,9 @@ impl Study {
             return c;
         }
         if !b.practice {
+            if !self.library && !self.transcript {
+                btn("Transcripts  →", 190., 65., 195., 38., BUTTON);
+            }
             if self.library {
                 btn("Replay", 190., 65., 98., 38., GREEN);
                 btn("Delete", 297., 65., 88., 38., BUTTON);
@@ -807,8 +941,8 @@ impl Study {
             );
             let (ws, en) = &b.lines[b.page];
             let (card, _) = paint::themed_captions(ws, en, 520, 22., true);
-            c.rounded(18., 116., 538., 282., 20., 0xffe0dbd1);
-            c.rounded(19., 117., 536., 280., 19., 0xffffffff);
+            c.rounded(18., 116., 538., 282., 16., 0xffdfe6e0);
+            c.rounded(19., 117., 536., 280., 15., 0xffffffff);
             c.study_card(&card);
             btn("Previous", 22., 411., 145., 50., BUTTON);
             btn("Quiz", 200., 411., 174., 50., GREEN);
@@ -826,6 +960,7 @@ impl Study {
                 38.,
                 BUTTON,
             );
+            c.rounded(18., 116., 538., 282., 16., 0xffffffff);
             let total = b.deck.len();
             if let Some((_, word)) = b.deck.get(b.pos) {
                 let score = b.pos + usize::from(b.pick.is_some()) - b.missed.len();
@@ -1038,7 +1173,7 @@ mod tests {
             };
             study.home(bounds);
             assert!(!study.record);
-            HIT.set(Some((499, 384)));
+            HIT.set(Some((499, 424)));
             study.poll(&r, &[]);
             assert!(study.record);
             HIT.set(Some((115, 175)));
@@ -1055,6 +1190,16 @@ mod tests {
             assert_eq!(study.book.missed.len(), 1);
             assert_eq!(study.book.pos, 1);
             study.cards_view = false;
+            study.open_transcript(
+                &r,
+                &[("海".into(), "sea".into()), ("駅".into(), "station".into())],
+                bounds,
+            );
+            assert!(study.transcript);
+            assert_eq!(study.book.lines[0].0[0][0], "海");
+            assert_eq!(study.book.lines[1].0[0][0], "駅");
+            HIT.set(Some((99, 84)));
+            assert!(matches!(study.poll(&r, &[]), Action::Transcripts));
             study.load(
                 &r,
                 &[("日本語を勉強します".into(), "I study Japanese.".into())],

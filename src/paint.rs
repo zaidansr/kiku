@@ -56,22 +56,6 @@ impl Canvas {
         c.paper = true;
         c
     }
-    pub unsafe fn coast(&self, x: i32, y: i32) {
-        let data: &[u8; 292 * 160 * 4] = include_bytes!("coast.bgra");
-        let mut bitmap = null_mut();
-        if GdipCreateBitmapFromScan0(
-            292,
-            160,
-            292 * 4,
-            0xe200b,
-            data.as_ptr() as *mut u8,
-            &mut bitmap,
-        ) == 0
-        {
-            GdipDrawImageRectI(self.g, bitmap.cast(), x, y, 292, 160);
-            GdipDisposeImage(bitmap.cast());
-        }
-    }
     pub unsafe fn brand(&self, x: f32, y: f32, size: f32, level: f32) {
         self.rounded(x, y, size, size, size / 3., 0xffed513e);
         let unit = size / 42.;
@@ -292,38 +276,94 @@ impl Drop for Canvas {
     }
 }
 
-pub const WIDTH: i32 = 476;
+pub const WIDTH: i32 = 540;
+pub const BAR_HEIGHT: i32 = 54;
+const INK: u32 = 0xff172d38;
+const GREEN: u32 = 0xff126857;
+const CORAL: u32 = 0xffcf3d32;
+pub unsafe fn app_icon() -> HICON {
+    use std::sync::OnceLock;
+    static ICON: OnceLock<usize> = OnceLock::new();
+    *ICON.get_or_init(|| {
+        let c = Canvas::new(48, 48);
+        c.brand(0., 0., 48., 0.);
+        GdipFlush(c.g, 1);
+        let mask = CreateBitmap(48, 48, 1, 1, [0u8; 288].as_ptr().cast());
+        let info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: c.bitmap,
+        };
+        let icon = CreateIconIndirect(&info);
+        DeleteObject(mask);
+        icon as usize
+    }) as _
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Control {
+    Drag,
+    Listen,
+    Record,
+    Visibility,
+    Smaller,
+    Bigger,
+    Options,
+    Home,
+    None,
+}
+pub fn control(x: i32) -> Control {
+    match x {
+        0..=145 => Control::Drag,
+        146..=224 => Control::Listen,
+        225..=334 => Control::Record,
+        335..=388 => Control::Visibility,
+        389..=420 => Control::Smaller,
+        421..=453 => Control::Bigger,
+        454..=495 => Control::Options,
+        496..540 => Control::Home,
+        _ => Control::None,
+    }
+}
 pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas {
-    let c = Canvas::new(WIDTH, 50);
-    c.pill(0., 0., 476., 50., 0x9920373e);
-    c.pill(1., 1., 474., 48., 0xfffffaf0);
-    c.brand(11., 10., 30., level);
-    c.text("Kiku", 65., 25., 16., 0xff172d38, true, false);
-    c.text(
-        state,
-        132.,
-        25.,
-        12.,
-        if state.contains("REC") {
-            0xffbd3429
-        } else {
-            0xff156654
-        },
-        true,
-        false,
-    );
+    player_bar(state, live, hide, level, None, Control::None)
+}
+pub unsafe fn player_bar(
+    state: &str,
+    live: bool,
+    hide: bool,
+    level: f32,
+    recording: Option<usize>,
+    hover: Control,
+) -> Canvas {
+    let c = Canvas::paper(WIDTH, BAR_HEIGHT);
+    c.rounded(0., 0., 540., 54., 19., 0x70203940);
+    c.rounded(1., 1., 538., 52., 18., 0xfff8f8f5);
+    c.brand(12., 10., 34., if live { level } else { 0. });
+    c.left("Kiku", 56., 18., 16., INK, true);
     let loading = state.starts_with("Warming");
-    c.pill(
-        185.,
-        8.,
-        88.,
-        34.,
+    let status_color = if state == "Audio on" || state == "Audio ready" {
+        CORAL
+    } else if live {
+        GREEN
+    } else {
+        0xff516369
+    };
+    c.left(state, 56., 37., 11.5, status_color, true);
+    c.rounded(
+        148.,
+        9.,
+        74.,
+        36.,
+        12.,
         if loading {
-            0xffede7d9
-        } else if live {
-            0xff172d38
+            0xffe7eae7
+        } else if hover == Control::Listen {
+            0xff255364
         } else {
-            0xffdb4634
+            INK
         },
     );
     c.text(
@@ -334,24 +374,112 @@ pub unsafe fn toolbar(state: &str, live: bool, hide: bool, level: f32) -> Canvas
         } else {
             "Listen"
         },
-        229.,
-        25.,
+        185.,
+        27.,
         14.,
-        if loading { 0xff172d38 } else { 0xffffffff },
+        if loading { 0xff57666b } else { 0xffffffff },
         true,
         false,
     );
-    for (s, x, z) in [
-        (if hide { "Show" } else { "Hide" }, 306., 14.),
-        ("−", 350., 19.),
-        ("+", 382., 18.),
-        ("•••", 416., 13.),
-        ("×", 454., 20.),
+    let saving = recording.is_some();
+    let color = if saving { 0xffffffff } else { CORAL };
+    c.rounded(
+        229.,
+        9.,
+        102.,
+        36.,
+        12.,
+        if saving {
+            if hover == Control::Record {
+                0xffaf2921
+            } else {
+                CORAL
+            }
+        } else if hover == Control::Record {
+            0xffffd3cd
+        } else {
+            0xffffe7e1
+        },
+    );
+    if let Some(n) = recording {
+        c.rounded(240., 22., 10., 10., 2., color);
+        c.text(
+            &format!("Save · {}", n),
+            289.,
+            27.,
+            if n > 999 { 11.5 } else { 13. },
+            color,
+            true,
+            false,
+        );
+    } else {
+        c.pill(242., 21., 12., 12., color);
+        c.text(
+            "Record",
+            290.,
+            27.,
+            14.,
+            if loading { 0xff98635d } else { 0xffa62d25 },
+            true,
+            false,
+        );
+    }
+    for (button, s, x, w, z) in [
+        (
+            Control::Visibility,
+            if hide { "Show" } else { "Hide" },
+            362.,
+            52.,
+            13.,
+        ),
+        (Control::Smaller, "−", 405., 31., 19.),
+        (Control::Bigger, "+", 437., 31., 18.),
+        (Control::Options, "•••", 475., 38., 13.),
+        (Control::Home, "×", 515., 31., 20.),
     ] {
-        c.text(s, x, 25., z, 0xff172d38, true, false);
+        if hover == button {
+            c.rounded(
+                x - w / 2.,
+                11.,
+                w,
+                32.,
+                9.,
+                if button == Control::Home {
+                    0xffffe0da
+                } else {
+                    0xffe1eae7
+                },
+            )
+        }
+        c.text(s, x, 27., z, INK, true, false);
     }
     c
 }
+#[test]
+fn toolbar_controls() {
+    use Control::{Listen, Options, Record};
+    assert_eq!(control(185), Listen);
+    assert_eq!(control(279), Record);
+    assert_eq!(control(475), Options);
+    if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+        unsafe {
+            init();
+            for (name, live, count) in [("idle", false, None), ("live", true, Some(13))] {
+                player_bar(
+                    if live { "Listening" } else { "Ready" },
+                    live,
+                    false,
+                    0.5,
+                    count,
+                    Control::None,
+                )
+                .export(std::path::Path::new(&path).join(format!("bar-{name}.raw")))
+                .unwrap();
+            }
+        }
+    }
+}
+
 pub unsafe fn captions(words: &[Word], en: &str, width: i32, requested: f32) -> (Canvas, i32) {
     themed_captions(words, en, width, requested, false)
 }

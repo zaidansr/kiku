@@ -60,13 +60,19 @@ Only run the app if you trust its source.
 
 Third-party notices are in licenses, app, and translator/model.
 
-Kiku Windows Beta 4
+Kiku Windows Beta 5
 
 Open Start Kiku.cmd or app/kiku.exe to see Home.
 Choose Launch bar, Flashcards, or Revision.
 
-Save audio for revision is off by default. Switch it on before launching the bar.
-When Ready appears, click Listen. REC means audio saving is enabled.
+Click Record on the bar to save confirmed captions as text. The number beside
+Save counts lines. Click Save to finish the transcript and keep listening.
+Stop ends both. Open Transcripts on Home for revision, flashcards or a quiz.
+View text file opens the local copy in %LOCALAPPDATA%\Kiku\Transcripts.
+You can delete sessions in Transcripts. They remain after uninstall.
+
+Keep audio clips is separate and off by default. Enable it on Home before
+launching the bar. Audio on means clips are being saved.
 Kiku saves short clips for confirmed captions, including any other sound playing
 on the same device. Unrecognized speech and unfinished captions may be missed.
 Click Stop, then close the bar to return Home. This resets the recording switch.

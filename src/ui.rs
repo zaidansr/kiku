@@ -24,7 +24,7 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     let y = (l >> 16) as i16 as i32;
     match msg {
         WM_LBUTTONDOWN => {
-            if x < 185 {
+            if paint::control(x) == paint::Control::Drag {
                 SetCapture(hwnd);
                 DRAG.set(Some((x, y)))
             } else {
@@ -56,11 +56,11 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             0
         }
         WM_RBUTTONUP => {
-            CLICK.set(410);
+            CLICK.set(475);
             0
         }
         WM_CLOSE => {
-            PostQuitMessage(0);
+            CLICK.set(515);
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
@@ -135,59 +135,6 @@ fn rolling_processing_time() {
     assert!(times.label().contains("30 ms median · 60 updates"));
 }
 
-unsafe fn options(
-    bar: HWND,
-    history: &[Row],
-    english: bool,
-    shortcut: Option<&str>,
-    times: &UpdateTimes,
-    confirmed: bool,
-) -> i32 {
-    let menu = CreatePopupMenu();
-    let add = |id, flags, s: &str| {
-        AppendMenuW(menu, flags, id, wide(s).as_ptr());
-    };
-    add(
-        1,
-        if english { MF_CHECKED } else { 0 },
-        "English translation",
-    );
-    add(
-        8,
-        if confirmed { MF_CHECKED } else { 0 },
-        "Confirmed captions only",
-    );
-    add(202, 0, "Home");
-    add(200, 0, "Revision");
-    add(201, 0, "Quiz");
-    add(2, 0, "Copy caption");
-    add(3, 0, "Return to live captions");
-    if let Some(keys) = shortcut {
-        add(6, 0, &format!("Hide toolbar\t{keys}"));
-    } else {
-        add(6, MF_GRAYED, "Toolbar shortcuts in use");
-    }
-    add(4, MF_SEPARATOR, "");
-    add(7, MF_GRAYED, &times.label());
-    add(5, MF_GRAYED, "Recent captions");
-    for (i, row) in history.iter().enumerate().rev().take(12) {
-        add(i + 10, 0, &row.0.replace('&', "&&"));
-    }
-    let mut p = zeroed();
-    GetCursorPos(&mut p);
-    SetForegroundWindow(bar);
-    let choice = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTALIGN,
-        p.x,
-        p.y,
-        0,
-        bar,
-        null(),
-    );
-    DestroyMenu(menu);
-    choice
-}
 unsafe fn area(hwnd: HWND) -> RECT {
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as _;
@@ -203,21 +150,24 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let title = wide("Kiku • Rust");
     let existing = FindWindowW(name.as_ptr(), title.as_ptr());
     if !existing.is_null() {
-        let home = FindWindowW(wide("KikuStudyWindow").as_ptr(), null());
-        if !home.is_null() && IsWindowVisible(home) != 0 {
-            if IsIconic(home) != 0 {
-                ShowWindow(home, SW_RESTORE);
+        for class in ["KikuStudyWindow", "KikuTranscriptLibrary"] {
+            let home = FindWindowW(wide(class).as_ptr(), null());
+            if !home.is_null() && IsWindowVisible(home) != 0 {
+                if IsIconic(home) != 0 {
+                    ShowWindow(home, SW_RESTORE);
+                }
+                SetForegroundWindow(home);
+                return Ok(());
             }
-            SetForegroundWindow(home);
-        } else {
-            PostMessageW(existing, WM_APP + 33, 0, 0);
         }
+        PostMessageW(existing, WM_APP + 33, 0, 0);
         return Ok(());
     }
     let mut wc: WNDCLASSW = zeroed();
     wc.lpfnWndProc = Some(handler);
     wc.lpszClassName = name.as_ptr();
     wc.hInstance = GetModuleHandleW(null());
+    wc.hIcon = paint::app_icon();
     wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
     ensure!(RegisterClassW(&wc) != 0, "Window registration failed");
     let window = |style, label: &[u16]| {
@@ -229,7 +179,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             0,
             0,
             WIDTH,
-            50,
+            paint::BAR_HEIGHT,
             null_mut(),
             null_mut(),
             wc.hInstance,
@@ -306,6 +256,13 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     if !overlay {
         study.home(screen)
     }
+    use paint::Control;
+    let mut recorder = crate::transcripts::Recorder::default();
+    let mut library = crate::transcripts::Library::new()?;
+    let mut menu = crate::menu::Menu::new()?;
+    let mut hover = Control::None;
+    let mut menu_history = Vec::new();
+    let mut notice: Option<(Instant, String)> = None;
     'outer: loop {
         let mut caption_input = None;
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -320,6 +277,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             if overlay && msg.message == WM_HOTKEY && msg.wParam == 1 {
                 bar_hidden = !bar_hidden;
                 if bar_hidden {
+                    menu.close();
                     ShowWindow(bar, SW_HIDE);
                 }
                 dirty = true;
@@ -337,6 +295,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 }
                 Event::Error(n, s) if n == 0 || n == id => {
                     live.stop();
+                    recorder.stop();
+                    menu.close();
                     error(&s);
                     dirty = true;
                 }
@@ -361,6 +321,13 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     last = Some(Instant::now());
                     if end && !shown.0.is_empty() {
+                        if recorder.active() {
+                            if let Err(e) = recorder.push(timing.due, &shown.0, &shown.1, &reader) {
+                                recorder.stop();
+                                error(&format!("Transcript recording stopped. {e}"));
+                            }
+                            dirty = true;
+                        }
                         if study.record {
                             if let Err(e) = study.archive.record(&shown, &timing.audio) {
                                 study.record = false;
@@ -380,6 +347,13 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     shown.1 = s;
                 }
                 Event::English(n, source, s) if n == id => {
+                    if recorder.active() {
+                        if let Err(e) = recorder.translate(&source, &s) {
+                            recorder.stop();
+                            dirty = true;
+                            error(&format!("Transcript recording stopped. {e}"));
+                        }
+                    }
                     if study.record {
                         if let Err(e) = study.archive.translate(&source, &s, session_first) {
                             study.record = false;
@@ -406,27 +380,72 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         }
         use crate::study::Action;
         let mut action = study.poll(&reader, &history);
+        if let Some(rows) = library.poll() {
+            if rows.is_empty() {
+                action = Action::Home
+            } else {
+                study.open_transcript(&reader, &rows, area(bar))
+            }
+        }
+        let selected = menu.poll();
         let click = CLICK.replace(-1);
-        if click >= 0 {
-            match click {
-                0..=278 => {
-                    if id != 0 {
-                        live.stop();
-                        level = 0.;
-                    } else if ready {
+        if overlay && (click >= 0 || selected.is_some()) {
+            let hit = if selected.is_some() {
+                Control::Options
+            } else {
+                paint::control(click)
+            };
+            if hit != Control::Options {
+                menu.close()
+            }
+            match hit {
+                Control::Listen | Control::Record if ready => {
+                    notice = None;
+                    if recorder.active() {
+                        let n = recorder.count();
+                        recorder.stop();
+                        notice = Some((
+                            Instant::now(),
+                            if n == 0 {
+                                "No lines".into()
+                            } else {
+                                format!("{n} saved")
+                            },
+                        ));
+                    } else if hit == Control::Record {
+                        if let Err(e) = recorder.start() {
+                            error(&format!("Could not start a transcript. {e}"));
+                            continue;
+                        }
+                    }
+                    if live.id() == 0 {
                         times = UpdateTimes::default();
                         session_first = study.archive.clips.len();
                         live.start();
                         review = None;
                         shown = Row::default();
                         last = None;
+                    } else if hit == Control::Listen {
+                        live.stop();
+                        level = 0.;
                     }
                 }
-                279..=332 => hide = !hide,
-                333..=365 => size = (size - 2.).max(16.),
-                366..=398 => size = (size + 2.).min(56.),
-                399..=436 => {
-                    match options(bar, &history, live.translate(), shortcut, &times, confirmed) {
+                Control::Visibility => hide = !hide,
+                Control::Smaller => size = (size - 2.).max(16.),
+                Control::Bigger => size = (size + 2.).min(56.),
+                Control::Options => {
+                    if selected.is_none() {
+                        menu_history = history.clone();
+                        menu.toggle(
+                            bar,
+                            &history,
+                            live.translate(),
+                            shortcut,
+                            times.label(),
+                            confirmed,
+                        )
+                    }
+                    match selected.unwrap_or(0) {
                         8 => {
                             confirmed = !confirmed;
                             if confirmed {
@@ -461,8 +480,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                                 .trim(),
                             );
                         }
+                        203 => action = Action::Transcripts,
                         202 => action = Action::Home,
                         mode @ (200 | 201) => {
+                            recorder.stop();
+                            menu.close();
                             live.stop();
                             level = 0.;
                             overlay = false;
@@ -476,11 +498,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             study.open(&reader, &history, mode == 201, area(bar))
                         }
                         3 => review = None,
-                        i if i >= 10 => review = history.get(i as usize - 10).cloned(),
+                        i if i >= 10 => review = menu_history.get(i as usize - 10).cloned(),
                         _ => {}
                     }
                 }
-                _ => action = Action::Home,
+                Control::Home => action = Action::Home,
+                _ => {}
             }
             changed = true;
             dirty = true;
@@ -498,7 +521,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 last = None;
                 history_cache = None;
             }
-            Action::Home => {
+            Action::Home | Action::Transcripts => {
+                recorder.stop();
+                menu.close();
                 overlay = false;
                 if shortcut.take().is_some() {
                     UnregisterHotKey(bar, 1);
@@ -508,7 +533,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 for h in [bar, sub, recent] {
                     ShowWindow(h, SW_HIDE);
                 }
-                study.home(area(bar));
+                if matches!(action, Action::Transcripts) {
+                    study.archive.stop();
+                    study.record = false;
+                    study.hide_window();
+                    library.open(area(bar));
+                } else {
+                    study.home(area(bar));
+                }
             }
             Action::None => {}
         }
@@ -524,15 +556,40 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         let mut rect = zeroed();
         GetWindowRect(bar, &mut rect);
         let moved = rect.left != bx || rect.top != by;
+        let mut cursor = zeroed();
+        GetCursorPos(&mut cursor);
+        let next = if !bar_hidden && WindowFromPoint(cursor) == bar {
+            paint::control(cursor.x - rect.left)
+        } else {
+            Control::None
+        };
+        if next != hover {
+            hover = next;
+            dirty = true
+        }
+        if notice
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(2))
+        {
+            notice = None;
+            dirty = true
+        }
         if moved {
+            menu.close();
             bx = rect.left;
             by = rect.top;
         }
         if dirty && !bar_hidden {
             let state = if !ready {
                 "Warming up…"
-            } else if live.id() != 0 && study.record {
-                "● REC"
+            } else if let Some((_, label)) = &notice {
+                label.as_str()
+            } else if study.record {
+                if live.id() != 0 {
+                    "Audio on"
+                } else {
+                    "Audio ready"
+                }
             } else if review.is_some() {
                 "Review"
             } else if live.id() > 0 {
@@ -540,7 +597,15 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             } else {
                 "Ready"
             };
-            paint::toolbar(state, live.id() != 0, hide, level).show(bar, bx, by);
+            paint::player_bar(
+                state,
+                live.id() != 0,
+                hide,
+                level,
+                recorder.active().then(|| recorder.count()),
+                hover,
+            )
+            .show(bar, bx, by);
             dirty = false;
         }
         if changed || moved {
@@ -551,7 +616,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             }
             let active_width = WIDTH.min(r.right - r.left);
             let x = bx.clamp(r.left, r.right - active_width);
-            let mut top = by + 58;
+            let mut top = by + paint::BAR_HEIGHT + 8;
             let bottom = r.bottom - 12;
             if hide || row.0.is_empty() {
                 ShowWindow(sub, SW_HIDE);
@@ -572,7 +637,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
                     );
                 }
-                image.show(sub, x, by + 58);
+                image.show(sub, x, by + paint::BAR_HEIGHT + 8);
                 // Count only changed Japanese text actually sent to the live
                 // window. Exclude menu interactions, review and hidden lines.
                 if review.is_none() && click < 0 {
@@ -580,7 +645,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         times.record(input.elapsed());
                     }
                 }
-                top = by + 58 + height + 16;
+                top = by + paint::BAR_HEIGHT + 8 + height + 16;
             }
             let mut rows: Vec<_> = history
                 .iter()
@@ -651,6 +716,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             QS_ALLINPUT,
         );
     }
+    recorder.stop();
     live.stop();
     if shortcut.is_some() {
         UnregisterHotKey(bar, 1);

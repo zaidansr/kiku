@@ -1,14 +1,16 @@
 #![windows_subsystem = "windows"]
-mod audio;
 mod archive;
+mod audio;
 mod check;
 #[path = "../browser/src/dialogue.rs"]
 mod dialogue;
 mod live;
+mod menu;
 mod paint;
 mod reading;
 mod speech;
 mod study;
+mod transcripts;
 mod translate;
 mod ui;
 mod voice;

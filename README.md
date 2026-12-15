@@ -16,13 +16,22 @@ This earlier demo starts at the toolbar. In the current version, select **Launch
 
 ## Choose how to study
 
-![Kiku Home with Launch bar, Flashcards, Revision and a recording switch](docs/kiku-home.png)
+![Kiku Home with Launch bar, Flashcards, Revision, Transcripts and an audio switch](docs/kiku-home.png)
 
 - **Launch bar** opens the floating captions. Choose **Listen** to start. Closing the bar stops listening and takes you home.
 - **Flashcards** shows one word at a time. Reveal the answer and choose **Got it** or **Study again**. Retry missed cards, or switch to **Quiz** for multiple-choice questions.
 - **Revision** lets you revisit recent captions, switch to six sample phrases, or replay and delete your saved clips. Use the source switch at the top left to cycle through the available sets.
+- **Transcripts** lists the sessions you recorded. Choose one and select **Open for revision** to read it in order, make flashcards, or take a quiz. Choose **View text file** to open the timestamped text.
 
-To keep clips, enable **Save audio for revision** on Home before launching the bar. Look for **REC** while listening. Returning Home resets the switch. Saving stops at 1,000 clips. Delete a saved clip to make room.
+### Save a transcript while watching
+
+Click **Record** on the bar when it says Ready or while listening. The number beside **Save** counts confirmed captions. Click **Save** to finish the transcript and keep listening. **Stop** ends both. Kiku skips empty sessions.
+
+![Kiku recording a transcript with 13 confirmed lines](docs/kiku-record.png)
+
+Kiku saves text in `%LOCALAPPDATA%\Kiku\Transcripts` with readings, word meanings, and English when available. You can delete a session in **Transcripts**. Files stay on this PC after uninstall.
+
+To keep audio as well, enable **Keep audio clips** on Home before launching the bar. Look for **Audio on** while listening. Returning Home resets the switch. Saving stops at 1,000 clips. Delete a saved clip to make room.
 
 You can also [read the samples](https://zaidansr.github.io/kiku/#read) or [practice online](https://zaidansr.github.io/kiku/#practice) without installing Kiku. Your Windows captions stay on your computer.
 
@@ -78,7 +87,7 @@ There is also an experimental Edge extension for Netflix. It adds readings and m
 
 ## Privacy
 
-The current app processes audio and text on your computer. Recording is off by default. With saving enabled, Kiku stores short audio clips for confirmed captions, including the transcript and available translation, in `%LOCALAPPDATA%\Kiku\Revision`. Unrecognized speech and unfinished lines can be missed. Saved clips remain after uninstall. Delete individual clips in Revision, or close Kiku and remove that folder to erase the entire library. It listens to the default sound output, so audio from other apps may also appear in the captions.
+The current app processes audio and text on your computer. Recording is off by default. With Keep audio clips enabled, Kiku stores short audio clips for confirmed captions, including the transcript and available translation, in `%LOCALAPPDATA%\Kiku\Revision`. Unrecognized speech and unfinished lines can be missed. Saved clips remain after uninstall. Delete individual clips in Revision, or close Kiku and remove that folder to erase the entire library. It listens to the default sound output, so audio from other apps may also appear in the captions.
 
 ## Help improve Kiku
 
