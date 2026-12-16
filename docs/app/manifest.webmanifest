@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "Kiku — Japanese reader",
+  "short_name": "Kiku",
+  "description": "Listen, read, and practice Japanese with offline word readings and meanings.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#faf9f4",
+  "theme_color": "#e95339",
+  "lang": "en",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

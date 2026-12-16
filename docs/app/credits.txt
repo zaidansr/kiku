@@ -1,0 +1,12 @@
+Kiku Japanese reader — credits
+
+Japanese readings and tokenization: the existing Kiku Rust WebAssembly reader, using UniDic-lite data. UniDic is copyright the UniDic Consortium and is distributed here under its BSD license. See dictionary/AUTHORS, dictionary/BSD, and dictionary/COPYING.
+
+English word meanings: modified JMdict English subset, copyright Electronic Dictionary Research and Development Group, licensed Creative Commons Attribution-ShareAlike 4.0.
+License: https://creativecommons.org/licenses/by-sa/4.0/
+Dictionary license: https://www.edrdg.org/edrdg/licence.html
+See dictionary/Meanings.md for data version, modifications, and reconstruction instructions; dictionary/README.md documents the reader API and asset provenance.
+
+Kiku icon: original coral background and white waveform artwork created for this app.
+
+Offline use: the app shell is stored by the service worker after a successful installation. The reading dictionary is about 38 MB compressed and is stored when first used while online. Open the reader and complete a reading once before going offline. Browsers can remove cached files when storage is low; downloading again may be necessary.
