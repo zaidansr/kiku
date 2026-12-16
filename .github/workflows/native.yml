@@ -42,6 +42,18 @@ jobs:
           name: Kiku-Android
           path: native/android/Kiku-Android.apk
           if-no-files-found: error
+      - name: Launch Kiku and check JNI on an emulator
+        timeout-minutes: 10
+        run: |
+          sudo chmod 666 /dev/kvm
+          sdkmanager "system-images;android-35;google_apis;x86_64" "emulator"
+          echo no | avdmanager create avd -n kiku -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd kiku -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
+          adb wait-for-device
+          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
+          adb shell input keyevent 82
+          adb install native/android/Kiku-Android.apk
+          python3 native/android/test.py
   apple:
     runs-on: macos-15
     timeout-minutes: 35
@@ -57,3 +69,10 @@ jobs:
           name: Kiku-Apple
           path: native/apple/Kiku-*.zip
           if-no-files-found: error
+
+      - name: Launch on Mac, iPhone and iPad simulators
+        run: bash native/apple/check.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Simulator-screens
+          path: native/apple/*.png

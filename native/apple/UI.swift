@@ -51,6 +51,7 @@ struct ContentView: View {
             }.background(Kiku.cream).foregroundStyle(Kiku.ink)
         }
         .tint(Kiku.green)
+        .onDisappear { listener.stop() }
         .onAppear { listener.onFinal = { value in if page == "Listen" { text = value } } }
         .onChange(of: page) { _, _ in if listener.active { listener.stop() } }
         .sheet(isPresented: $showCredits) {
@@ -133,6 +134,9 @@ struct ContentView: View {
                 Image(systemName: listener.active ? "waveform.circle.fill" : "mic.circle").font(.system(size: 76, weight: .ultraLight)).foregroundStyle(Kiku.green).symbolEffect(.pulse, isActive: listener.active)
                 Text(listener.active ? "Listening…" : "Ready when you are").font(.system(size: 24, design: .serif))
                 #if os(macOS)
+                if listener.active {
+                    Button("Show floating captions", systemImage: "macwindow.on.rectangle") { listener.showPanel() }
+                }
                 Picker("Audio source", selection: $systemAudio) { Text("Microphone").tag(false); Text("System audio").tag(true) }.pickerStyle(.segmented).frame(maxWidth: 320).disabled(listener.active)
                 #endif
                 Button { if listener.active { listener.stop() } else { listener.start(system: systemAudio) } } label: { Label(listener.active ? "Stop listening" : "Start listening", systemImage: listener.active ? "stop.fill" : "mic.fill").padding(.horizontal, 16).padding(.vertical, 7) }.buttonStyle(.borderedProminent)
@@ -159,7 +163,7 @@ struct ContentView: View {
                                 Text(word.first ?? "").font(.system(size: 27, weight: .medium, design: .serif)).foregroundStyle(color)
                                 Text(word.count > 1 ? word[1] : " ").font(.system(size: 15)).foregroundStyle(color)
                                 Text(word.count > 2 ? word[2] : " ").font(.system(size: 12)).foregroundStyle(color.opacity(0.85))
-                                Text(word.count > 3 && !word[3].isEmpty ? word[3] : "—").font(.system(size: 12)).foregroundStyle(Kiku.ink).frame(maxWidth: 180).multilineTextAlignment(.center)
+                                Text(word.count > 3 && !word[3].isEmpty ? word[3] : "—").font(.system(size: 12)).foregroundStyle(color).frame(maxWidth: 180).multilineTextAlignment(.center)
                             }.padding(16).frame(minWidth: 100).background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(color.opacity(0.2), lineWidth: 1))
                         }
                     }.padding(.vertical, 3)
@@ -170,11 +174,11 @@ struct ContentView: View {
         .task(id: listener.draft) {
             let draft = listener.draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !draft.isEmpty else { liveWords = []; return }
-            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
             guard !Task.isCancelled, page == "Listen" else { return }
-            let result = await readJapanese(draft)
+            let result = await readJapanese(String(draft.suffix(96)))
             guard !Task.isCancelled, page == "Listen", listener.draft.trimmingCharacters(in: .whitespacesAndNewlines) == draft else { return }
-            liveWords = result
+            liveWords = Array(result.suffix(8))
         }
     }
     private func captionColor(_ index: Int) -> Color {

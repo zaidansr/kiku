@@ -14,7 +14,7 @@ The universal debug APK is `app/build/outputs/apk/debug/app-debug.apk` and suppo
 
 ## Use
 
-- Listen: grant microphone access, tap Start, speak Japanese, and tap Stop. The installed Android speech service may send speech to its provider. Kiku does not save audio or start listening in the background.
+- Listen: grant microphone access, tap Start, speak Japanese, and tap Stop. Live color-matched Japanese, hiragana, romaji, and meaning token rows update as you speak. Tap a token to save it. The installed Android speech service may send speech to its provider. Turn on Record transcripts explicitly to retain finalized text; it is off by default. Kiku does not save audio or start listening in the background.
 - Read: paste Japanese text to get dictionary readings, romanization, and available glosses.
 - Record: revisit locally saved speech transcripts, open a reading, or clear all transcripts.
 - Saved: keep phrases locally, read them again, or remove them.

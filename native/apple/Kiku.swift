@@ -41,6 +41,23 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     private var speech: SFSpeechRecognizer?
     private var engine: AVAudioEngine?
     #if os(macOS)
+    private var panel: NSPanel?
+    func showPanel() {
+        if panel == nil {
+            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 655, height: 200),
+                                 styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+            window.title = "Kiku"
+            window.level = .floating
+            window.hidesOnDeactivate = false
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: FloatingCaptions(listener: self))
+            window.center()
+            panel = window
+        }
+        panel?.orderFrontRegardless()
+    }
     private var stream: SCStream?
     private var output: AudioOutput?
     #endif
@@ -146,6 +163,8 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil
         #if os(macOS)
+        panel?.close()
+        panel = nil
         if let capture = stream { Task { try? await capture.stopCapture() } }
         stream = nil
         output = nil
@@ -160,8 +179,61 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
+#if os(macOS)
+private struct FloatingCaptions: View {
+    @ObservedObject var listener: Listener
+    @State private var words: [[String]] = []
+    private let colors: [Color] = [.mint, .orange, .cyan, .pink, .yellow]
+    var body: some View {
+        VStack {
+            HStack {
+                Text(listener.status).font(.caption)
+                Spacer()
+                Button("Stop", action: listener.stop)
+            }
+            if words.isEmpty { Text("Waiting for Japanese…").frame(maxHeight: .infinity) }
+            else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 18) {
+                        ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                            VStack(spacing: 5) {
+                                Text(word[0]).font(.title2.bold())
+                                Text(word[1])
+                                Text(word[2])
+                                Text(word[3]).font(.caption)
+                            }.foregroundStyle(colors[index % colors.count])
+                        }
+                    }
+                }.defaultScrollAnchor(.trailing)
+            }
+        }
+        .padding().frame(minWidth: 350, maxWidth: .infinity, minHeight: 170, maxHeight: .infinity)
+        .background(Color(red: 0.07, green: 0.15, blue: 0.18)).preferredColorScheme(.dark)
+        .task(id: listener.draft) {
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard !Task.isCancelled else { return }
+            let output = await readJapanese(String(listener.draft.suffix(96)))
+            if !Task.isCancelled { words = Array(output.suffix(9)) }
+        }
+    }
+}
+#endif
+
 @main struct KikuApp: App {
     var body: some Scene {
-        WindowGroup { ContentView().preferredColorScheme(.light) }
+        WindowGroup {
+            ContentView().preferredColorScheme(.light).task {
+                #if os(macOS) || targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--kiku-smoke-test") {
+                    let answer = await readJapanese("日本語")
+                    let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    try? FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+                    if answer.first == ["日本語", "にほんご", "nihongo", "Japanese"] {
+                        try? "passed".write(to: path.appendingPathComponent("kiku-test-ok"), atomically: true, encoding: .utf8)
+                    }
+                }
+                #endif
+            }
+        }
     }
 }
