@@ -3,14 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mac=out/Build/Products/Release/Kiku.app
 sim=out/Build/Products/Release-iphonesimulator/Kiku.app
-lipo -verify_arch arm64 x86_64 "$mac/Contents/MacOS/Kiku"
+lipo "$mac/Contents/MacOS/Kiku" -verify_arch arm64 x86_64
 for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
   plutil -extract "$key" raw "$mac/Contents/Info.plist"
   plutil -extract "$key" raw "$sim/Info.plist"
 done
 check() {
   for i in {1..45}; do
-    if grep -qs passed "$1/kiku-test-ok"; then echo "PASS $2 Japanese reader"; return; fi
+    if grep -qs passed "$1/kiku-test-ok" || grep -qs passed "$1/app.kiku.reader/kiku-test-ok"; then echo "PASS $2 Japanese reader"; return; fi
     sleep 1
   done
   echo "Failed to launch or read Japanese on $2"

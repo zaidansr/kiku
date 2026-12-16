@@ -3,6 +3,7 @@ android/local.properties
 android/app/build/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/credits.txt
+apple/*-Info.plist
 apple/lib/
 apple/out/
 apple/Kiku.xcodeproj/

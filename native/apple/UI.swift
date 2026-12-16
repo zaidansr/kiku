@@ -32,7 +32,7 @@ struct ContentView: View {
                     HStack {
                         if !wide { brand }
                         Spacer()
-                        Text("A LITTLE JAPANESE, EVERY DAY").font(.system(size: 9, weight: .semibold, design: .rounded)).tracking(1.8).foregroundStyle(Kiku.green)
+                        Text("JAPANESE STUDY").font(.system(size: 9, weight: .semibold, design: .rounded)).tracking(1.8).foregroundStyle(Kiku.green)
                         Button { showCredits = true } label: { Image(systemName: "info.circle") }.buttonStyle(.plain).accessibilityLabel("About Kiku and credits")
                     }.padding(.horizontal, wide ? 36 : 20).padding(.vertical, 20)
                     ScrollView {
@@ -58,7 +58,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 brand
                 Text("Japanese, one small discovery at a time.").font(.title2)
-                Text("Speech recognition may use Apple services. Saved phrases stay on this device. Kiku’s readings and glosses are learning aids; context can change meaning.").font(.body)
+                Text("Speech recognition may use Apple services. Saved phrases stay on this device. Kiku’s readings and glosses are learning aids. Context can change meaning.").font(.body)
                 ScrollView { Text(credits).font(.caption).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                 Button("Done") { showCredits = false }.buttonStyle(.borderedProminent)
             }.padding(28).frame(minWidth: 300, idealWidth: 480, minHeight: 320)
@@ -67,8 +67,8 @@ struct ContentView: View {
 
     private var brand: some View {
         HStack(spacing: 9) {
-            Image(systemName: "leaf.fill").font(.title2).foregroundStyle(Kiku.green).rotationEffect(.degrees(-25))
-            Text("kiku").font(.system(size: 29, weight: .semibold, design: .serif)).tracking(-1)
+            Image(systemName: "waveform").font(.title2).foregroundStyle(.white).padding(7).background(Color(red: 0.91, green: 0.32, blue: 0.22), in: RoundedRectangle(cornerRadius: 10))
+            Text("Kiku").font(.system(size: 29, weight: .semibold, design: .serif)).tracking(-1)
             Text("聞く").font(.caption).foregroundStyle(Kiku.green)
         }
     }

@@ -38,5 +38,5 @@ ditto -c -k --keepParent "$app" Kiku-Mac.zip
 build KikuMobile 'generic/platform=iOS' ARCHS=arm64
 build KikuMobile 'generic/platform=iOS Simulator' ARCHS=arm64
 ditto -c -k --keepParent out/Build/Products/Release-iphonesimulator/Kiku.app Kiku-Simulator.zip
-zip -qr Kiku-Xcode.zip Kiku.xcodeproj Kiku.swift UI.swift Bridge.h credits.txt Assets.xcassets lib
+zip -qr Kiku-Xcode.zip Kiku.xcodeproj Mac-Info.plist Mobile-Info.plist Kiku.swift UI.swift Bridge.h credits.txt Assets.xcassets lib
 

@@ -25,10 +25,24 @@ targets:
   KikuMac:
     type: application
     platform: macOS
+    info:
+      path: Mac-Info.plist
+      properties:
+        NSMicrophoneUsageDescription: Listen to Japanese speech using the microphone.
+        NSSpeechRecognitionUsageDescription: Turn Japanese speech into readable captions.
+        NSAudioCaptureUsageDescription: Read Japanese speech playing on your Mac.
+        NSHighResolutionCapable: true
     sources: [Kiku.swift, UI.swift, credits.txt, Assets.xcassets]
   KikuMobile:
     type: application
     platform: iOS
+    info:
+      path: Mobile-Info.plist
+      properties:
+        NSMicrophoneUsageDescription: Listen to Japanese speech using the microphone.
+        NSSpeechRecognitionUsageDescription: Turn Japanese speech into readable captions.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     sources: [Kiku.swift, UI.swift, credits.txt, Assets.xcassets]
     settings:
       TARGETED_DEVICE_FAMILY: "1,2"

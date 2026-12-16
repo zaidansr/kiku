@@ -1,6 +1,4 @@
 from pathlib import Path
-import json
-import shutil
 
 root = Path(__file__).resolve().parent
 assets = root.parent / "docs/app"
