@@ -10,7 +10,7 @@ node_modules/
 *.raw
 *.onnx
 *.gguf
-app/
+/app/
 translator/model/
 translator/kiku.json
 Netflix/*.bin

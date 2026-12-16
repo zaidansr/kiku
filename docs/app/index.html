@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kiku · Japanese captions</title>
+<meta name="theme-color" content="#faf9f4"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script defer src="reader.js"></script><script defer src="capture.js"></script><script defer src="app.js"></script>
+</head><body>
+<header><img src="icon-192.png" alt="" width="38" height="38">Kiku<button id="help">How to use</button></header>
+<nav aria-label="Study modes"></nav>
+<main>
+<section id="listen">
+<div class="row"><h1>Listen</h1><span class="badge" id="badge">Example</span></div>
+<div class="stage">
+<svg aria-hidden="true" viewBox="0 0 700 150" preserveAspectRatio="none"><circle cx="520" cy="94" r="59" fill="#ff795e"/><path fill="#325862" d="M0 34L80 59 135 40 205 67 320 96 396 74 465 88 590 56 665 63 700 51V150H0"/><path fill="#236460" d="M0 65Q130 39 277 112T700 69V150H0"/><path fill="#12494a" d="M0 96L67 76 174 108 340 131 450 100 555 122 700 83V150H0"/><path fill="#0c383f" d="M0 108Q280 174 700 100V150H0"/></svg>
+<div id="phrase"></div>
+</div>
+<div class="row tools"><button id="speak">Play voice</button><button id="star">☆ Save phrase</button><button id="next">Next example →</button></div>
+<div class="panel">
+<div class="row"><h2>Live captions</h2><select aria-label="Audio source" id="source"><option value="mic">Microphone</option></select></div>
+<p id="privacy">Play Japanese on a nearby speaker. Your browser may send audio to its speech service. Keep Kiku open.</p>
+<div class="row"><button id="start" class="primary">Start listening</button><button id="record" aria-pressed="false">Record text</button></div>
+<p role="status" id="status"></p></div>
+<div id="recentsHeading" class="row"><h2>Recent phrases</h2><button id="clear">Clear</button></div><div id="recent"></div>
+</section>
+<section id="read" hidden>
+<h1>Read</h1><div class="panel"><label for="text">Japanese text or subtitles</label>
+<textarea id="text" lang="ja" rows="5" placeholder="ここに日本語を入力…"></textarea>
+<div class="row"><button id="file">Import file</button><input type="file" hidden id="upload" accept=".txt,.vtt,.srt,text/plain,text/vtt"><button class="primary" id="parse">Read text</button></div>
+<p>Paste text or open a Kiku transcript, TXT, SRT or VTT file. The first lookup downloads a Japanese dictionary. With timed subtitles, add a local video to watch in sync. Word meanings can be approximate.</p></div>
+<div id="book" hidden>
+<div id="watch" hidden><div class="row"><button id="videoFile">Add local video</button><input id="videoInput" type="file" accept="video/*" hidden><button id="detach" hidden>Remove video</button></div>
+<p>Use a matching video file to follow these subtitles. The last phrase stays visible between lines.</p>
+<video playsinline controls id="player" hidden></video></div><div class="row"><button id="prev">← Back</button><span id="position"></span><button id="forward">Next →</button></div>
+<div class="stage" id="page"></div><div class="row tools"><button id="voice">Play voice</button><button id="mark">Save phrase</button><button id="save">Save session</button></div></div>
+</section>
+<section id="library" hidden><h1>Library</h1><input type="search" id="search" placeholder="Search your library" aria-label="Search your library">
+<div class="row"><h2>Saved phrases</h2><button id="export">Export cards</button></div><div id="saved"></div><h2>Transcripts</h2><div id="sessions"></div></section>
+<section id="practice" hidden><div class="row"><h1>Practice</h1><span id="count" class="badge"></span></div><p id="deck"></p><div class="stage" id="card"></div><button class="primary wide" id="flip">Reveal answer</button><div id="ratings" class="row" hidden><button id="again">Study again</button><button class="primary" id="got">Got it</button></div></section>
+</main>
+<dialog><button id="close">Close</button><h2>Using Kiku</h2>
+<p><b>Mac</b> · Open Kiku in Safari and choose File → Add to Dock, or use Chrome to share a browser tab with audio where supported.</p>
+<p><b>iPhone and iPad</b> · In Safari, choose Share → Add to Home Screen. On Android, use Chrome’s Install app or Add to Home screen.</p>
+<p><b>Listen</b> · Use the microphone with a nearby speaker. Phones and tablets cannot overlay another app or capture its internal audio here. Protected video may block sharing. If live recognition is unavailable, use Read.</p>
+<p><b>Record text</b> · Saves confirmed phrases to Library on this device until you stop or leave Listen. Kiku does not store audio. Browser speech services may process it online.</p>
+<p><b>Read</b> · Follow one color from Japanese to hiragana, romaji and a word meaning. Full English sentences come from examples or your file. Save phrases for flashcards. Clearing site data removes your library.</p>
+<p id="offline"></p><a href="../">Kiku website</a> · <a href="credits.txt">Dictionary credits</a></dialog>
+<div id="notice" role="status" hidden></div></body></html>

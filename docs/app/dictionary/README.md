@@ -1,0 +1,7 @@
+# Offline reading dictionary
+
+Kiku reuses its Rust WebAssembly Viterbi tokenizer and packed UniDic-lite dictionary. The three `.gz` files are losslessly compressed copies of the existing Kiku browser engine and dictionaries; no external API is called. All resources are loaded relative to reader.js. The host service worker should cache reader.js and these three assets for use without a connection. Loading is lazy and tokenization runs in a dedicated worker to keep the mobile interface responsive. Modern browsers with WebAssembly, Workers, and DecompressionStream are required.
+
+UniDic data is copyright the UniDic Consortium, used under its BSD license. See AUTHORS, BSD, and COPYING in this directory. English meanings embedded in kiku.wasm are a modified JMdict English subset, copyright Electronic Dictionary Research and Development Group, licensed CC BY-SA 4.0. See Meanings.md for links, modification details, and reconstruction instructions. The existing Kiku engine source is in browser/src and src/reading.rs in this repository.
+
+The public API is `await readJapanese(text)`, returning arrays of `[surface, hiragana, romaji, englishGloss]`. Glosses are dictionary meanings and grammar labels, not sentence translations; unknown words may have empty glosses. Punctuation follows the existing engine's token grouping. Inputs are limited to 12,000 JavaScript characters per call. An empty input returns an empty array without downloading assets.
