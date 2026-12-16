@@ -1,11 +1,11 @@
 //! Viterbi search over UniDic's MeCab double-array trie and connection matrix.
 use anyhow::{ensure, Result};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", kiku_packed)))]
 use {
     memmap2::Mmap,
     std::{fs::File, path::Path},
 };
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", kiku_packed))]
 type Mmap = Vec<u8>;
 use wana_kana::ConvertJapanese;
 pub type Word = [String; 4];
@@ -44,7 +44,7 @@ struct Node {
     id: usize,
 }
 impl Reader {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", kiku_packed)))]
     pub fn open(dir: &Path) -> Result<Self> {
         let map =
             |s: &str| -> Result<Mmap> { Ok(unsafe { Mmap::map(&File::open(dir.join(s))?)? }) };
@@ -53,9 +53,9 @@ impl Reader {
         Self::from_parts(dic, cost)
     }
     pub fn from_parts(dic: Mmap, cost: Mmap) -> Result<Self> {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", kiku_packed))]
         let valid = dic.len() == 34_338_242 && dic.starts_with(b"KK01");
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", kiku_packed)))]
         let valid = dic.len() == 187680870;
         ensure!(
             valid && cost.len() == 71544726,
@@ -165,7 +165,7 @@ impl Reader {
                 "明日" => "あした",
                 _ => f
                     .split(',')
-                    .nth(if cfg!(target_arch = "wasm32") { 1 } else { 17 })
+                    .nth(if cfg!(any(target_arch = "wasm32", kiku_packed)) { 1 } else { 17 })
                     .filter(|k| *k != "*")
                     .unwrap_or(s),
             };

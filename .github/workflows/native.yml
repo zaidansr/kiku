@@ -1,0 +1,59 @@
+name: Native Kiku
+on:
+  push:
+    branches: [native-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Android native libraries and APK
+        run: |
+          python3 native/prepare.py
+          cd native
+          rustup target add aarch64-linux-android x86_64-linux-android
+          tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tools/aarch64-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$tools/x86_64-linux-android26-clang"
+          build_lib() {
+            cargo rustc --locked --release --lib --target "$1" --crate-type cdylib
+            mkdir -p android/app/src/main/jniLibs/"$2"
+            cp target/"$1"/release/libkiku_native.so android/app/src/main/jniLibs/"$2"/
+          }
+          build_lib aarch64-linux-android arm64-v8a
+          build_lib x86_64-linux-android x86_64
+          cd android
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk Kiku-Android.apk
+          unzip -t Kiku-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kiku-Android
+          path: native/android/Kiku-Android.apk
+          if-no-files-found: error
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Apple native apps
+        run: |
+          command -v xcodegen || brew install xcodegen
+          bash native/apple/build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Kiku-Apple
+          path: native/apple/Kiku-*.zip
+          if-no-files-found: error

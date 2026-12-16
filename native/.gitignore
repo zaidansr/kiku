@@ -1,0 +1,12 @@
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/credits.txt
+apple/lib/
+apple/out/
+apple/Kiku.xcodeproj/
+apple/Assets.xcassets/
+apple/credits.txt
+*.apk
+*.zip
