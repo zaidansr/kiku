@@ -1,5 +1,5 @@
 'use strict';
-const foundingKey = 'cf6aetqWYuLfPH5g-Mlu1_QIp8Dw8IH00H6phgHOHIQ';
+const foundingKey = 'YcYtMchAFwMrWZ63Zgcjqw6XVLZhKf75ly0mZtdkYNc';
 async function validLicense(token) {
   if (!/^KB1\.[a-f0-9]{64}\.[\w-]{86}$/.test(token)) return false;
   const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), c=>c.charCodeAt(0));

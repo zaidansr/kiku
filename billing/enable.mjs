@@ -8,7 +8,8 @@ function replace(file,pattern,value) {
  if (!pattern.test(original)) throw Error('Check '+file);
  writeFileSync(path,original.replace(pattern,value));
 }
-replace('app/pro.js',/const foundingKey = .*?;/,"const foundingKey = '"+key+"';");
-replace('app/sw.js',/const VERSION = 'v5';/,"const VERSION = 'v6';");
+const client=readFileSync(new URL('../docs/app/pro.js',import.meta.url),'utf8');
+if (!client.includes("const foundingKey = '"+key+"';")) throw Error('Key mismatch. Check the production Windows and web builds before opening checkout.');
+replace('app/sw.js',/const VERSION = 'v6';/,"const VERSION = 'v7';");
 replace('index.html',/KotoBar Pro &middot; Coming soon/,'KotoBar Pro');
 replace('index.html',/regular practice stay free\.<\/p>/,'regular practice stay free.</p><a class="pill primary" href="'+url+'">Join for US$1</a>');
