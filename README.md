@@ -87,24 +87,23 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.9).
+[Download KotoBarSetup.exe](https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBarSetup.exe)
 
-1. Download **KotoBar-Windows-x64-beta.zip** from the release.
-2. Right-click the ZIP, choose **Extract All**, and extract it to any normal folder such as Desktop or Documents (paths with spaces are supported; no administrator rights are required).
-3. Open the extracted folder and double-click **Start KotoBar.cmd** (do not launch it from inside the un-extracted ZIP preview window).
-4. Choose **Launch bar**, wait for **Ready**, play Japanese audio, and click **Listen**.
+1. Open **KotoBarSetup.exe** in Downloads.
+2. Choose **Next**, select a desktop shortcut if you want one, then click **Install**.
+3. Leave **Launch KotoBar** checked and choose **Finish**. You can reopen KotoBar from the Start menu.
 
-Keep **Start KotoBar.cmd**, **app**, and **translator** together in the same folder. Everything runs offline — no Python, Rust, account, API key, or separate model download is needed.
+Prefer a portable copy? [Download the ZIP](https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBar-Windows-x64-beta.zip), extract it and open **Start KotoBar.cmd**.
 
 This download is for Windows 10/11 64-bit on an Intel or AMD processor. It uses the CPU and does not require an NVIDIA graphics card. It was tested on the development PC. Other processors and clean Windows installations have not yet been validated.
 
 **Captions can lag several seconds behind speech on CPU.** Recognition and translations are still experimental.
 
-The app is unsigned, so Windows SmartScreen may show a warning. Verify that the download came from this repository and check its SHA256 against **SHA256SUMS.txt** before running. Only run the app if you trust its source.
+The app is unsigned, so Windows SmartScreen may show a warning. Verify that the download came from this repository and check its SHA256 against **KotoBarSetup.sha256.txt** (installer) or **SHA256SUMS.txt** (ZIP) before running. Only run the app if you trust its source.
 
-To upgrade, close KotoBar and extract the new version into a fresh folder. To uninstall, close KotoBar and delete the extracted folder. Your saved data (such as transcripts and audio clips, plus bookmarks and reading positions in newer builds) stays in `%LOCALAPPDATA%\Kiku` across upgrades and uninstalls until you delete it.
+Close KotoBar before upgrading. To uninstall, open Windows Settings, choose Apps, find KotoBar and select Uninstall. For portable copies, delete the extracted folder. Your saved data (such as transcripts and audio clips, plus bookmarks and reading positions in newer builds) stays in `%LOCALAPPDATA%\Kiku` across upgrades and uninstalls until you delete it.
 
-The source ZIP offered by GitHub is for development. Choose the named Windows ZIP for the ready-to-run app.
+To build the installer from a validated bundle, install NSIS 3 and run `scripts/build-installer.ps1 -Bundle <bundle-folder>`.
 
 ### Local Windows packaging (source tree)
 
