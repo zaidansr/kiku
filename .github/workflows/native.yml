@@ -1,4 +1,4 @@
-name: Native KotoBar
+name: Native Kiku
 on:
   push:
     branches: [native-preview]
@@ -29,35 +29,35 @@ jobs:
           build_lib() {
             cargo rustc --locked --release --lib --target "$1" --crate-type cdylib
             mkdir -p android/app/src/main/jniLibs/"$2"
-            cp target/"$1"/release/libkotobar_native.so android/app/src/main/jniLibs/"$2"/
+            cp target/"$1"/release/libkiku_native.so android/app/src/main/jniLibs/"$2"/
           }
           build_lib aarch64-linux-android arm64-v8a
           build_lib x86_64-linux-android x86_64
           cd android
           gradle --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk KotoBar-Android.apk
-          unzip -t KotoBar-Android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk Kiku-Android.apk
+          unzip -t Kiku-Android.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: KotoBar-Android
-          path: native/android/KotoBar-Android.apk
+          name: Kiku-Android
+          path: native/android/Kiku-Android.apk
           if-no-files-found: error
-      - name: Launch KotoBar and check JNI on an emulator
+      - name: Launch Kiku and check JNI on an emulator
         timeout-minutes: 10
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           sdkmanager "system-images;android-35;google_apis;x86_64" "emulator"
-          echo no | avdmanager create avd -n kotobar -k "system-images;android-35;google_apis;x86_64" --device pixel_6
-          "$ANDROID_HOME/emulator/emulator" -avd kotobar -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader >/tmp/emulator.log 2>&1 &
+          echo no | avdmanager create avd -n kiku -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd kiku -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader >/tmp/emulator.log 2>&1 &
           adb wait-for-device
           until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-          adb install native/android/KotoBar-Android.apk
+          adb install native/android/Kiku-Android.apk
           python3 native/android/test.py
   apple:
     runs-on: macos-15
@@ -71,8 +71,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: KotoBar-Apple
-          path: native/apple/KotoBar-*.zip
+          name: Kiku-Apple
+          path: native/apple/Kiku-*.zip
           if-no-files-found: error
 
       - name: Launch on Mac, iPhone and iPad simulators
