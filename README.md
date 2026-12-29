@@ -14,13 +14,13 @@ This silent walkthrough uses sample phrases from Windows beta 8. See how to laun
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kotobar-demo.mp4)
 
-The public Windows download is still Kiku beta 6. KotoBar keeps the same local library.
+Upgrading from Kiku? KotoBar keeps your existing local library.
 
 ## KotoBar Pro - Coming soon
 
 The first 100 founding members get lifetime access for **US$1 once**. CPU captions, regular practice and text exports stay free.
 
-- **Windows beta 8** - Copy your emailed key, choose **Activate Pro** on Home and confirm clipboard access. Restart the CUDA build on a compatible NVIDIA PC for GPU acceleration. The standard build runs on CPU.
+- **Windows beta 8** - Copy your lifetime key, choose **Activate Pro** on Home and confirm clipboard access. Restart the CUDA build on a compatible NVIDIA PC for GPU acceleration. The standard build runs on CPU.
 - **Anki audio** - Enable **Keep audio clips** before listening. In Transcripts, choose **Export flashcards** and opt into audio. The newest saved clip with matching Japanese text wins, even across sessions. Check the clips before sharing. Copy the WAV files from the adjacent .media folder into your Anki profile's collection.media folder, then import the TSV as Basic cards with a tab separator.
 - **Web** - Paste the same key in **Practice > Activate Pro**. Star a phrase, then select **Review due phrases only**. Progress stays in that browser.
 
@@ -91,14 +91,14 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.6).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.8).
 
-1. Download **Kiku-Windows-x64-beta.zip** from the release.
+1. Download **KotoBar-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP, choose **Extract All**, and extract it to any normal folder such as Desktop or Documents (paths with spaces are supported; no administrator rights are required).
-3. Open the extracted folder and double-click **Start Kiku.cmd** (do not launch it from inside the un-extracted ZIP preview window).
+3. Open the extracted folder and double-click **Start KotoBar.cmd** (do not launch it from inside the un-extracted ZIP preview window).
 4. Choose **Launch bar**, wait for **Ready**, play Japanese audio, and click **Listen**.
 
-Keep **Start Kiku.cmd**, **app**, and **translator** together in the same folder. Everything runs offline — no Python, Rust, account, API key, or separate model download is needed.
+Keep **Start KotoBar.cmd**, **app**, and **translator** together in the same folder. Everything runs offline — no Python, Rust, account, API key, or separate model download is needed.
 
 This download is for Windows 10/11 64-bit on an Intel or AMD processor. It uses the CPU and does not require an NVIDIA graphics card. It was tested on the development PC. Other processors and clean Windows installations have not yet been validated.
 
@@ -112,7 +112,7 @@ The source ZIP offered by GitHub is for development. Choose the named Windows ZI
 
 ### Local Windows packaging (source tree)
 
-The packaging and launcher improvements below apply to bundles built locally from this source checkout (they are not included in the published `v1.0.0-beta.6` ZIP):
+To build a portable Windows package locally, follow these steps.
 
 1. On Windows x64 with Rust MSVC tools installed, run `build.cmd` to build and stage both `app\kotobar.exe` and `translator\kotobar_pool.exe` (use `--app-only` or `--translator-only` if needed).
 2. Run `scripts\package-windows.ps1` to assemble and validate a portable CPU-first folder (and optional ZIP + `SHA256SUMS.txt`) into fresh output paths:
