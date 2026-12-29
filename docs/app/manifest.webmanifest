@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Kiku — Japanese reader",
-  "short_name": "Kiku",
+  "name": "KotoBar — Japanese reader",
+  "short_name": "KotoBar",
   "description": "Listen, read, and practice Japanese with offline word readings and meanings.",
   "start_url": "./",
   "scope": "./",

@@ -427,7 +427,7 @@ pub unsafe fn error(s: &str) {
     MessageBoxW(
         null_mut(),
         wide(s).as_ptr(),
-        wide("Kiku").as_ptr(),
+        wide("KotoBar").as_ptr(),
         MB_OK | MB_ICONERROR | MB_TOPMOST,
     );
 }
@@ -790,16 +790,16 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     paint::init();
     let reader = Reader::open(&dir)?;
-    let name = wide("KikuRustOverlay");
+    let name = wide("KotoBarRustOverlay");
     let report_layout = std::env::args().nth(1).as_deref() == Some("--check-layout");
     let title = wide(if report_layout {
-        "Kiku • Layout check"
+        "KotoBar • Layout check"
     } else {
-        "Kiku • Rust"
+        "KotoBar • Rust"
     });
     let existing = FindWindowW(name.as_ptr(), title.as_ptr());
     if !existing.is_null() {
-        for class in ["KikuStudyWindow", "KikuTranscriptLibrary"] {
+        for class in ["KotoBarStudyWindow", "KotoBarTranscriptLibrary"] {
             let home = FindWindowW(wide(class).as_ptr(), null());
             if !home.is_null() && IsWindowVisible(home) != 0 {
                 if IsIconic(home) != 0 {
@@ -836,8 +836,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         )
     };
     let bar = window(0, &title);
-    let sub = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("Kiku captions"));
-    let recent = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("Kiku history"));
+    let sub = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("KotoBar captions"));
+    let recent = window(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, &wide("KotoBar history"));
     ensure!(
         !bar.is_null() && !sub.is_null() && !recent.is_null(),
         "Failed to create overlay"
@@ -1619,7 +1619,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     changed = true;
                 } else {
                     layout_log.push_str(&output);
-                    std::fs::write("work/kiku-layout.txt", layout_log)?;
+                    std::fs::write("work/kotobar-layout.txt", layout_log)?;
                     break 'outer;
                 }
             }
@@ -1785,7 +1785,7 @@ fn narrow_toolbar_pointer_keyboard_and_wide_transitions() {
 
 #[cfg(test)]
 fn test_asset_dir() -> PathBuf {
-    std::env::var_os("KIKU_TEST_DIR")
+    std::env::var_os("KOTOBAR_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
 }
@@ -2106,7 +2106,7 @@ fn caption_fit_reserves_english_avoids_drag_rerenders_and_renders_composites() {
         assert!(sub_y + bounded.height() <= narrow_work.bottom - 12);
 
         // Export synthetic composite scenes (toolbar + captions + history) when preview requested.
-        if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+        if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
             let dir = std::path::Path::new(&path);
             let mut meta = serde_json::Map::new();
             let hist_rows = vec![

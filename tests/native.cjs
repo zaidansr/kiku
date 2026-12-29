@@ -12,7 +12,7 @@ const times=result.map(m=>m.ms).sort((a,b)=>a-b);console.log(exe,{n:times.length
 return result.map(r=>JSON.stringify(r.parts));
 }
 (async()=>{
- const [baseline='kiku_vnni',candidate='kiku_pool']=process.argv.slice(2);
+ const [baseline='kotobar_vnni',candidate='kotobar_pool']=process.argv.slice(2);
  for(const [first,second] of [[baseline,candidate],[candidate,baseline]]){
   const a=await run(first),b=await run(second);
   const mismatches=a.flatMap((v,i)=>v===b[i]?[]:[i]);

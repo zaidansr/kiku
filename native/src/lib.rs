@@ -42,7 +42,7 @@ fn convert(input: &str) -> String {
 /// # Safety
 /// The input must be a valid, nul-terminated UTF-8 C string for the duration of this call.
 #[no_mangle]
-pub unsafe extern "C" fn kiku_read(text: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn kotobar_read(text: *const c_char) -> *mut c_char {
     if text.is_null() {
         return std::ptr::null_mut();
     }
@@ -55,16 +55,16 @@ pub unsafe extern "C" fn kiku_read(text: *const c_char) -> *mut c_char {
     .unwrap_or(std::ptr::null_mut())
 }
 /// # Safety
-/// Pass a pointer returned by kiku_read only once.
+/// Pass a pointer returned by kotobar_read only once.
 #[no_mangle]
-pub unsafe extern "C" fn kiku_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn kotobar_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr))
     }
 }
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_app_kiku_Reader_read(
+pub extern "system" fn Java_app_kotobar_Reader_read(
     mut env: jni::JNIEnv,
     _: jni::objects::JClass,
     source: jni::objects::JString,
@@ -83,13 +83,13 @@ fn apple_bridge() {
     for _ in 0..3 {
         let input = CString::new("日本語を勉強しています").unwrap();
         unsafe {
-            let p = kiku_read(input.as_ptr());
+            let p = kotobar_read(input.as_ptr());
             assert!(!p.is_null());
             assert!(CStr::from_ptr(p)
                 .to_str()
                 .unwrap()
                 .contains("日本語\tにほんご\tnihongo\tJapanese"));
-            kiku_free(p)
+            kotobar_free(p)
         }
     }
 }

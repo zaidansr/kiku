@@ -1,7 +1,7 @@
 const fs=require('fs'),dir=require('path').join(__dirname,'../Netflix/');
 const code=fs.readFileSync(dir+'reader.js','utf8');
 (async()=>{
-const read=await Function('fetch',code+';return kikuReader(x=>x)')(async f=>new Response(fs.readFileSync(dir+f)));
+const read=await Function('fetch',code+';return kotobarReader(x=>x)')(async f=>new Response(fs.readFileSync(dir+f)));
 const {wordColor,alignEnglish,phraseEnglish,compounds}=Function(fs.readFileSync(dir+'alignment.js','utf8')+';return {wordColor,alignEnglish,phraseEnglish,compounds}')();
 const assert=require('node:assert/strict');
 for(const [input,expected,links] of [

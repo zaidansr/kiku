@@ -28,7 +28,7 @@ impl Translator {
         let dir = std::env::current_exe()?.parent().unwrap().to_owned();
         let timer = Instant::now();
         let available = std::thread::available_parallelism().map_or(1, usize::from);
-        let threads = std::env::var("KIKU_THREADS")
+        let threads = std::env::var("KOTOBAR_THREADS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(2)

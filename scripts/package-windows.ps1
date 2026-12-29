@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Packages Kiku for Windows x64 as an offline, portable, non-admin folder (CPU-first by default, with optional GPU runtime).
+Packages KotoBar for Windows x64 as an offline, portable, non-admin folder (CPU-first by default, with optional GPU runtime).
 
 .DESCRIPTION
 Preserves the existing positional/named CLI:
@@ -10,7 +10,7 @@ Also supports easy local packaging of the current repo build:
   scripts/package-windows.ps1 -PreparedApp <runtime-bundle> -UseLocalBuild -Destination <dir> [-ZipPath <zip>]
 
 Validates all inputs before touching Destination, supports paths with spaces and
-special characters, generates a preflight-checking Start Kiku.cmd launcher,
+special characters, generates a preflight-checking Start KotoBar.cmd launcher,
 preserves third-party notices, never touches user data in %LOCALAPPDATA%\Kiku,
 and validates the finished package with scripts/validate-windows-package.ps1.
 #>
@@ -304,7 +304,7 @@ if ([string]::IsNullOrWhiteSpace($PreparedApp)) {
     if (Test-Path -LiteralPath (Join-Path $RepoRoot 'app\sys.dic') -PathType Leaf) {
         $PreparedApp = $RepoRoot
     } else {
-        throw "No -PreparedApp folder was provided and '$RepoRoot\app\sys.dic' does not exist. Pass -PreparedApp pointing to a prepared Kiku app folder or an unpacked Kiku-Windows-x64-beta bundle."
+        throw "No -PreparedApp folder was provided and '$RepoRoot\app\sys.dic' does not exist. Pass -PreparedApp pointing to a prepared KotoBar app folder or an unpacked KotoBar-Windows-x64-beta bundle."
     }
 } else {
     $PreparedApp = Resolve-CallerPath $PreparedApp
@@ -388,16 +388,16 @@ if (-not [string]::IsNullOrWhiteSpace($AppExe)) {
     if (-not $resolvedAppExe) { $preflightErrors.Add("AppExe not found: $AppExe") }
 } elseif ($UseLocalBuild) {
     $resolvedAppExe = Resolve-FirstExistingFile @(
-        (Join-Path $RepoRoot 'target\release\kiku.exe'),
-        (Join-Path $RepoRoot 'app\kiku.exe')
+        (Join-Path $RepoRoot 'target\release\kotobar.exe'),
+        (Join-Path $RepoRoot 'app\kotobar.exe')
     )
     if (-not $resolvedAppExe) {
-        $preflightErrors.Add("Local app binary not found in '$RepoRoot\target\release\kiku.exe' or '$RepoRoot\app\kiku.exe'. Run build.cmd first.")
+        $preflightErrors.Add("Local app binary not found in '$RepoRoot\target\release\kotobar.exe' or '$RepoRoot\app\kotobar.exe'. Run build.cmd first.")
     }
 } else {
-    $resolvedAppExe = Resolve-FirstExistingFile @((Join-Path $PreparedAppFull 'app\kiku.exe'))
+    $resolvedAppExe = Resolve-FirstExistingFile @((Join-Path $PreparedAppFull 'app\kotobar.exe'))
     if (-not $resolvedAppExe) {
-        $preflightErrors.Add("Missing app executable: $PreparedAppFull\app\kiku.exe (pass -UseLocalBuild or -AppExe to supply a freshly built kiku.exe).")
+        $preflightErrors.Add("Missing app executable: $PreparedAppFull\app\kotobar.exe (pass -UseLocalBuild or -AppExe to supply a freshly built kotobar.exe).")
     }
 }
 
@@ -407,16 +407,16 @@ if (-not [string]::IsNullOrWhiteSpace($TranslatorExe)) {
     if (-not $resolvedTranslatorExe) { $preflightErrors.Add("TranslatorExe not found: $TranslatorExe") }
 } elseif ($UseLocalBuild) {
     $resolvedTranslatorExe = Resolve-FirstExistingFile @(
-        (Join-Path $RepoRoot 'translator\target\release\kiku_translate.exe'),
-        (Join-Path $RepoRoot 'translator\kiku_pool.exe')
+        (Join-Path $RepoRoot 'translator\target\release\kotobar_translate.exe'),
+        (Join-Path $RepoRoot 'translator\kotobar_pool.exe')
     )
     if (-not $resolvedTranslatorExe) {
-        $preflightErrors.Add("Local translator binary not found in '$RepoRoot\translator\target\release\kiku_translate.exe' or '$RepoRoot\translator\kiku_pool.exe'. Run build.cmd first.")
+        $preflightErrors.Add("Local translator binary not found in '$RepoRoot\translator\target\release\kotobar_translate.exe' or '$RepoRoot\translator\kotobar_pool.exe'. Run build.cmd first.")
     }
 } else {
-    $resolvedTranslatorExe = Resolve-FirstExistingFile @((Join-Path $PreparedAppFull 'translator\kiku_pool.exe'))
+    $resolvedTranslatorExe = Resolve-FirstExistingFile @((Join-Path $PreparedAppFull 'translator\kotobar_pool.exe'))
     if (-not $resolvedTranslatorExe) {
-        $preflightErrors.Add("Missing translator executable: $PreparedAppFull\translator\kiku_pool.exe (pass -UseLocalBuild or -TranslatorExe to supply kiku_translate.exe).")
+        $preflightErrors.Add("Missing translator executable: $PreparedAppFull\translator\kotobar_pool.exe (pass -UseLocalBuild or -TranslatorExe to supply kotobar_translate.exe).")
     }
 }
 
@@ -596,7 +596,7 @@ foreach ($dir in @($destApp, $destTranslator, $destModel, $destLicenses)) {
     [System.IO.Directory]::CreateDirectory($dir) | Out-Null
 }
 
-[System.IO.File]::Copy($resolvedAppExe, (Join-Path $destApp 'kiku.exe'), $false)
+[System.IO.File]::Copy($resolvedAppExe, (Join-Path $destApp 'kotobar.exe'), $false)
 foreach ($entry in $appAssetMap.GetEnumerator()) {
     [System.IO.File]::Copy($entry.Value, (Join-Path $destApp $entry.Key), $false)
 }
@@ -605,7 +605,7 @@ foreach ($dllPath in $speechDllPaths) {
     [System.IO.File]::Copy($dllPath, (Join-Path $destApp $dllName), $false)
 }
 
-[System.IO.File]::Copy($resolvedTranslatorExe, (Join-Path $destTranslator 'kiku_pool.exe'), $false)
+[System.IO.File]::Copy($resolvedTranslatorExe, (Join-Path $destTranslator 'kotobar_pool.exe'), $false)
 [System.IO.File]::Copy($onnxPath, (Join-Path $destTranslator 'onnxruntime-1.20.1.dll'), $false)
 [System.IO.File]::Copy($translatorLicense, (Join-Path $destTranslator 'LICENSE'), $false)
 foreach ($entry in $modelAssetMap.GetEnumerator()) {
@@ -623,7 +623,7 @@ foreach ($entry in $licenseMap.GetEnumerator()) {
     [System.IO.File]::Copy($entry.Value, (Join-Path $destLicenses $entry.Key), $false)
 }
 
-# --- Generate reliable, space-safe, non-admin Start Kiku.cmd ---
+# --- Generate reliable, space-safe, non-admin Start KotoBar.cmd ---
 
 $startCmdLines = @(
     '@echo off'
@@ -640,7 +640,7 @@ $startCmdLines = @(
     ''
     'set "MISSING_CORE=0"'
     'set "MISSING_OPT=0"'
-    'call :check_core "app\kiku.exe"'
+    'call :check_core "app\kotobar.exe"'
     'call :check_core "app\sys.dic"'
     'call :check_core "app\matrix.bin"'
     'call :check_core "app\whisper.dll"'
@@ -653,7 +653,7 @@ $startCmdLines = @(
     ''
     'call :check_opt "app\ggml-small-q5_1.bin"'
     'call :check_opt "app\silero.bin"'
-    'call :check_opt "translator\kiku_pool.exe"'
+    'call :check_opt "translator\kotobar_pool.exe"'
     'call :check_opt "translator\onnxruntime-1.20.1.dll"'
     'call :check_opt "translator\model\config.json"'
     'call :check_opt "translator\model\encoder_model_quantized.onnx"'
@@ -667,37 +667,37 @@ $startCmdLines = @(
     'if "%CHECK_ONLY%"=="1" if not "%MISSING_OPT%"=="0" goto :missing_files'
     'if "%CHECK_ONLY%"=="1" goto :check_ok'
     ''
-    'if not "%MISSING_OPT%"=="0" echo Note: Starting Kiku in degraded mode with reduced features ^(optional speech, VAD, or translation files are missing^).'
-    'if not "%MISSING_OPT%"=="0" echo Keep Start Kiku.cmd, the app folder, and the translator folder together for full captions and translation.'
+    'if not "%MISSING_OPT%"=="0" echo Note: Starting KotoBar in degraded mode with reduced features ^(optional speech, VAD, or translation files are missing^).'
+    'if not "%MISSING_OPT%"=="0" echo Keep Start KotoBar.cmd, the app folder, and the translator folder together for full captions and translation.'
     ''
     'pushd "%ROOT%" >nul 2>&1'
     'if errorlevel 1 goto :pushd_failed'
-    'start "" "%ROOT%app\kiku.exe" %*'
+    'start "" "%ROOT%app\kotobar.exe" %*'
     'set "LAUNCH_ERR=%ERRORLEVEL%"'
     'popd >nul 2>&1'
     'if not "%LAUNCH_ERR%"=="0" goto :launch_failed'
     'exit /b 0'
     ''
     ':check_ok'
-    'echo Kiku preflight OK: "%ROOT%"'
+    'echo KotoBar preflight OK: "%ROOT%"'
     'exit /b 0'
     ''
     ':wrong_arch'
-    'echo Kiku requires 64-bit Windows 10 or 11 on an Intel or AMD ^(x64^) processor.'
+    'echo KotoBar requires 64-bit Windows 10 or 11 on an Intel or AMD ^(x64^) processor.'
     'echo Detected architecture: %PROCESSOR_ARCHITECTURE% %PROCESSOR_ARCHITEW6432%'
     'goto :fail'
     ''
     ':check_core'
     'if exist "%ROOT%%~1" exit /b 0'
-    'if "%MISSING_CORE%"=="0" echo Kiku cannot start because required files are missing:'
+    'if "%MISSING_CORE%"=="0" echo KotoBar cannot start because required files are missing:'
     'echo   - %~1'
     'set /a MISSING_CORE+=1'
     'exit /b 0'
     ''
     ':check_opt'
     'if exist "%ROOT%%~1" exit /b 0'
-    'if "%MISSING_OPT%"=="0" if "%CHECK_ONLY%"=="1" echo Kiku preflight found missing package files:'
-    'if "%MISSING_OPT%"=="0" if not "%CHECK_ONLY%"=="1" echo Warning: Optional Kiku files are missing:'
+    'if "%MISSING_OPT%"=="0" if "%CHECK_ONLY%"=="1" echo KotoBar preflight found missing package files:'
+    'if "%MISSING_OPT%"=="0" if not "%CHECK_ONLY%"=="1" echo Warning: Optional KotoBar files are missing:'
     'echo   - %~1'
     'set /a MISSING_OPT+=1'
     'exit /b 0'
@@ -708,37 +708,37 @@ $startCmdLines = @(
     'echo "%ROOT%" | findstr /I /L /C:"\Temp" /C:".zip" >nul 2>&1'
     'if not errorlevel 1 set "IN_ZIP_TEMP=1"'
     'if "%IN_ZIP_TEMP%"=="1" goto :missing_zip_temp'
-    'echo Keep Start Kiku.cmd, the app folder, and the translator folder together in the same folder.'
+    'echo Keep Start KotoBar.cmd, the app folder, and the translator folder together in the same folder.'
     'echo If files were moved or blocked by Windows, re-extract the full ZIP into a new folder'
-    'echo such as Desktop or Documents and run Start Kiku.cmd again.'
+    'echo such as Desktop or Documents and run Start KotoBar.cmd again.'
     'goto :fail'
     ''
     ':missing_zip_temp'
-    'echo It looks like Start Kiku.cmd was opened directly from inside a ZIP archive.'
+    'echo It looks like Start KotoBar.cmd was opened directly from inside a ZIP archive.'
     'echo Right-click the downloaded ZIP, choose "Extract All...", open the extracted folder,'
-    'echo and double-click Start Kiku.cmd there.'
+    'echo and double-click Start KotoBar.cmd there.'
     'goto :fail'
     ''
     ':pushd_failed'
-    'echo Could not open the Kiku folder:'
+    'echo Could not open the KotoBar folder:'
     'echo   "%ROOT%"'
-    'echo Move the extracted Kiku folder to a normal local folder such as Desktop or Documents and try again.'
+    'echo Move the extracted KotoBar folder to a normal local folder such as Desktop or Documents and try again.'
     'goto :fail'
     ''
     ':launch_failed'
-    'echo Kiku could not start ^(exit code %LAUNCH_ERR%^).'
-    'echo If Windows SmartScreen or antivirus blocked app\kiku.exe, verify the download source'
+    'echo KotoBar could not start ^(exit code %LAUNCH_ERR%^).'
+    'echo If Windows SmartScreen or antivirus blocked app\kotobar.exe, verify the download source'
     'echo and SHA256 checksum against SHA256SUMS.txt before running.'
     'goto :fail'
     ''
     ':fail'
     'if "%CHECK_ONLY%"=="1" exit /b 1'
-    'if "%KIKU_NO_PAUSE%"=="1" exit /b 1'
+    'if "%KOTOBAR_NO_PAUSE%"=="1" exit /b 1'
     'echo.'
     'pause'
     'exit /b 1'
 )
-[System.IO.File]::WriteAllText((Join-Path $destFull 'Start Kiku.cmd'), ($startCmdLines -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+[System.IO.File]::WriteAllText((Join-Path $destFull 'Start KotoBar.cmd'), ($startCmdLines -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
 
 # --- Generate READ ME FIRST.txt ---
 
@@ -749,16 +749,16 @@ $runtimeLine = if ($isGpu) {
 }
 
 $readmeText = @"
-KIKU BETA 7 - WINDOWS
+KOTOBAR BETA 7 - WINDOWS
 
 1. Right-click the downloaded ZIP and choose Extract All.
-2. Open the extracted folder and double-click Start Kiku.cmd.
+2. Open the extracted folder and double-click Start KotoBar.cmd.
 3. Choose Launch bar. Wait for Ready, play Japanese audio, and click Listen.
 
-Do not run Start Kiku.cmd directly from inside the ZIP preview window.
-Keep Start Kiku.cmd, app, and translator together in any normal folder (no admin rights needed).
+Do not run Start KotoBar.cmd directly from inside the ZIP preview window.
+Keep Start KotoBar.cmd, app, and translator together in any normal folder (no admin rights needed).
 Paths with spaces (such as Desktop or Documents) are supported.
-Run "Start Kiku.cmd --check" in Command Prompt to verify required files without launching.
+Run "Start KotoBar.cmd --check" in Command Prompt to verify required files without launching.
 No Python, Rust, account, API key, or model download is needed.
 Windows 10/11 64-bit on an Intel or AMD processor is required.
 $runtimeLine
@@ -770,7 +770,7 @@ Ctrl + Alt + K hides or restores the toolbar.
 The three-dot menu shows the alternative shortcut if necessary.
 Confirmed captions only reduces changing drafts.
 Stop ends listening. Choose Home on the bar to return. Close Home to exit.
-Close Kiku and delete the extracted folder to uninstall.
+Close KotoBar and delete the extracted folder to uninstall.
 
 Audio and translation are processed locally.
 Recognition, English meanings, and matching colors can be wrong.
@@ -784,7 +784,7 @@ Third-party notices are in licenses, app, and translator/model.
 
 Your first session
 
-Open Start Kiku.cmd or app/kiku.exe to see Home.
+Open Start KotoBar.cmd or app/kotobar.exe to see Home.
 Finish or skip the introduction. Choose Quick tour on Home to replay it.
 Choose Launch bar, Flashcards, or Revision.
 
@@ -796,7 +796,7 @@ You can delete sessions in Transcripts. They remain after uninstall.
 
 Keep audio clips is separate and off by default. Enable it on Home before
 launching the bar. Audio on means clips are being saved.
-Kiku saves short clips for confirmed captions, including any other sound playing
+KotoBar saves short clips for confirmed captions, including any other sound playing
 on the same device. Unrecognized speech and unfinished captions may be missed.
 Choose Home on the bar to stop listening and return. This resets the recording switch.
 
@@ -807,12 +807,12 @@ Practice in Quiz mode with English meanings or hiragana.
 
 Recordings and captions stay in %LOCALAPPDATA%\Kiku\Revision on this PC until
 deleted. The limit is 1,000 saved clips. Remove them in Revision or delete the
-Revision folder after closing Kiku. Removing the app alone leaves clips in place.
+Revision folder after closing KotoBar. Removing the app alone leaves clips in place.
 
 Study at your own pace
 
 Click the star to bookmark the current caption. Click again to remove it.
-On Home, choose Bookmarks to practice saved words. Kiku remembers ratings
+On Home, choose Bookmarks to practice saved words. KotoBar remembers ratings
 on this PC and brings words back for review. Extra practice is available
 after you finish the words due today.
 

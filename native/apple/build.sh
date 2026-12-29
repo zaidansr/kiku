@@ -22,21 +22,21 @@ for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64
   rustup target add "$target"
   cargo rustc --manifest-path ../Cargo.toml --locked --release --lib --target "$target" --crate-type staticlib
 done
-lib() { echo "$CARGO_TARGET_DIR/$1/release/libkiku_native.a"; }
-lipo -create "$(lib aarch64-apple-darwin)" "$(lib x86_64-apple-darwin)" -output lib/mac/libkiku_native.a
+lib() { echo "$CARGO_TARGET_DIR/$1/release/libkotobar_native.a"; }
+lipo -create "$(lib aarch64-apple-darwin)" "$(lib x86_64-apple-darwin)" -output lib/mac/libkotobar_native.a
 cp "$(lib aarch64-apple-ios)" lib/ios/
 cp "$(lib aarch64-apple-ios-sim)" lib/sim/
 xcodegen generate
 build() {
-  xcodebuild -quiet -project Kiku.xcodeproj -scheme "$1" -configuration Release -derivedDataPath "$PWD/out" -destination "$2" CODE_SIGNING_ALLOWED=NO "${@:3}" build
+  xcodebuild -quiet -project KotoBar.xcodeproj -scheme "$1" -configuration Release -derivedDataPath "$PWD/out" -destination "$2" CODE_SIGNING_ALLOWED=NO "${@:3}" build
 }
-build KikuMac 'generic/platform=macOS' 'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO
-app=out/Build/Products/Release/Kiku.app
+build KotoBarMac 'generic/platform=macOS' 'ARCHS=arm64 x86_64' ONLY_ACTIVE_ARCH=NO
+app=out/Build/Products/Release/KotoBar.app
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" Kiku-Mac.zip
-build KikuMobile 'generic/platform=iOS' ARCHS=arm64
-build KikuMobile 'generic/platform=iOS Simulator' ARCHS=arm64
-ditto -c -k --keepParent out/Build/Products/Release-iphonesimulator/Kiku.app Kiku-Simulator.zip
-zip -qr Kiku-Xcode.zip Kiku.xcodeproj Mac-Info.plist Mobile-Info.plist Kiku.swift UI.swift Bridge.h credits.txt Assets.xcassets lib
+ditto -c -k --keepParent "$app" KotoBar-Mac.zip
+build KotoBarMobile 'generic/platform=iOS' ARCHS=arm64
+build KotoBarMobile 'generic/platform=iOS Simulator' ARCHS=arm64
+ditto -c -k --keepParent out/Build/Products/Release-iphonesimulator/KotoBar.app KotoBar-Simulator.zip
+zip -qr KotoBar-Xcode.zip KotoBar.xcodeproj Mac-Info.plist Mobile-Info.plist KotoBar.swift UI.swift Bridge.h credits.txt Assets.xcassets lib
 

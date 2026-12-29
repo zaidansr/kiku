@@ -1,6 +1,6 @@
     use super::*;
     fn test_asset_dir() -> std::path::PathBuf {
-        std::env::var_os("KIKU_TEST_DIR")
+        std::env::var_os("KOTOBAR_TEST_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
     }
@@ -48,7 +48,7 @@
             c.ws / (1024 * 1024)
         }
         let dir = test_asset_dir();
-        let profile = std::env::temp_dir().join(format!("kiku-probe-{}", std::process::id()));
+        let profile = std::env::temp_dir().join(format!("kotobar-probe-{}", std::process::id()));
         std::fs::create_dir(&profile).unwrap();
         std::env::set_var("LOCALAPPDATA", &profile);
         let started = Instant::now();
@@ -80,7 +80,7 @@
         assert_eq!(engine.id(), 0);
         std::thread::sleep(Duration::from_millis(350));
         println!(
-            "KIKU_PROBE home={home:?} study_ws={study_ws}MiB ready={ready:?} engine_ws={}MiB",
+            "KOTOBAR_PROBE home={home:?} study_ws={study_ws}MiB ready={ready:?} engine_ws={}MiB",
             mib()
         );
         drop(engine);
@@ -296,7 +296,7 @@
             assert_eq!(study.links[n * 2].parts, 1);
             assert_eq!(study.links.last().unwrap().phrase, 4);
             study.book.page = 1;
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("multi.raw"))
@@ -325,7 +325,7 @@
             assert_eq!(study.book.page, 0);
 
             let testfile = std::env::temp_dir().join(format!(
-                "kiku-silent-{}-{}.kiku",
+                "kotobar-silent-{}-{}.kotobar",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -345,7 +345,7 @@
             assert!(study.library);
             assert_eq!(study.links[0].source, 0);
             assert_eq!(study.book.lines[0].1, "Let's take the train.");
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 paint::toolbar("Ready", false, false, 0.)
                     .export(std::path::Path::new(&path).join("newbar.raw"))
                     .unwrap();
@@ -374,7 +374,7 @@
                 ("focus-audio", HomeControl::Audio),
             ] {
                 study.home_focus = Some(button);
-                if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                     study
                         .draw()
                         .export(std::path::Path::new(&path).join(format!("{name}.raw")))
@@ -385,7 +385,7 @@
             study.poll(&r, &[]);
             for i in 0..3 {
                 assert_eq!(study.tour, Some(i));
-                if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                     study
                         .draw()
                         .export(std::path::Path::new(&path).join(format!("tour-{i}.raw")))
@@ -428,7 +428,7 @@
                 study.poll(&r, &[]);
             }
             assert!(study.book.card_context && !study.cards_view);
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("card-context.raw"))
@@ -510,7 +510,7 @@
                 study.home_view = i == 2;
                 study.cards_view = i == 3;
                 study.book.practice = i == 1;
-                if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+                if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                     study
                         .draw()
                         .export(std::path::Path::new(&path).join(format!("{}.raw", name)))
@@ -526,7 +526,7 @@
                 .position(|s| *s != study.book.deck[0].1[3])
                 .unwrap();
             study.book.answer(wrong);
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("quiz-wrong.raw"))
@@ -536,7 +536,7 @@
             study.cards_view = true;
             study.home_view = true;
             study.ready_bookmarks = Some(12);
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("home-ready.raw"))
@@ -550,7 +550,7 @@
             study.book.schedule = Some(crate::schedule::Schedule::default());
             study.book.restart_cards(false);
             assert_eq!(study.book.due, 1);
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 study
                     .draw()
                     .export(std::path::Path::new(&path).join("review-plan.raw"))

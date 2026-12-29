@@ -1,12 +1,12 @@
-/* Kiku's private app cache. Bump VERSION whenever the app shell changes. */
+/* KotoBar's private app cache. Bump VERSION whenever the app shell changes. */
 'use strict';
-const VERSION = 'v3';
+const VERSION = 'v4';
 const PREFIX = 'kiku-reader-' + new URL(self.registration.scope).pathname + '-';
 const SHELL = PREFIX + 'shell-' + VERSION;
 // Dictionary filenames are immutable; keep their download across shell upgrades.
 const DICTIONARY = PREFIX + 'dictionary-v1';
 const SHELL_FILES = ['index.html', 'style.css', 'app.js', 'reader.js', 'capture.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'credits.txt'];
-const DICTIONARY_FILES = new Set(['dictionary/kiku.wasm.gz', 'dictionary/readings.bin.gz', 'dictionary/matrix.bin.gz']);
+const DICTIONARY_FILES = new Set(['dictionary/kotobar.wasm.gz', 'dictionary/readings.bin.gz', 'dictionary/matrix.bin.gz']);
 const absolute = name => new URL(name, self.registration.scope).href;
 const shellURLs = new Set(SHELL_FILES.map(absolute));
 self.addEventListener('install', event => {
@@ -18,6 +18,14 @@ self.addEventListener('install', event => {
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
+    // Reuse the existing offline dictionary after the reader filename change.
+    const dictionary = await caches.open(DICTIONARY);
+    const oldReader = absolute('dictionary/kiku.wasm.gz');
+    const reader = await dictionary.match(oldReader);
+    if (reader) {
+      await dictionary.put(absolute('dictionary/kotobar.wasm.gz'), reader);
+      await dictionary.delete(oldReader);
+    }
     const names = await caches.keys();
     await Promise.all(names.filter(name => name.startsWith(PREFIX) && name !== SHELL && name !== DICTIONARY).map(name => caches.delete(name)));
     await self.clients.claim();

@@ -2,8 +2,8 @@ const { chromium, webkit, devices } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const base = process.env.KIKU_URL || 'http://127.0.0.1:8750/app/';
-const out = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'kiku-qa-'));
+const base = process.env.KOTOBAR_URL || 'http://127.0.0.1:8750/app/';
+const out = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'kotobar-qa-'));
 fs.mkdirSync(out, { recursive: true });
 console.log('Test results', out);
 const profiles = [

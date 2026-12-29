@@ -1026,7 +1026,7 @@ pub unsafe fn player_bar_with_focus(
     c.rounded(0., 0., 624., 54., 19., border);
     c.rounded(1., 1., 622., 52., 18., BAR_PAPER);
     c.brand(12., 10., 34., if live { level } else { 0. });
-    c.left("Kiku", 56., 17.5, 15.5, INK, true);
+    c.left("KotoBar", 56., 17.5, 15.5, INK, true);
     let (dot_color, status_color) = if failed || state == "Save failed" {
         (CORAL, CORAL)
     } else if loading {
@@ -1258,7 +1258,7 @@ pub unsafe fn player_bar_for_width(
     let (bx, by, bs) = layout.brand;
     c.brand(bx, by, bs, if live { level } else { 0. });
     let text_x = bx + bs + 7.;
-    c.left("Kiku", text_x, 16.5, 14.5, INK, true);
+    c.left("KotoBar", text_x, 16.5, 14.5, INK, true);
     let (dot_color, status_color) = if failed || state == "Save failed" {
         (CORAL, CORAL)
     } else if loading {

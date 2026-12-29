@@ -50,7 +50,7 @@ pub fn immediate(reader: &crate::reading::Reader, line: &str) -> Option<String> 
 
 #[cfg(test)]
 fn test_asset_dir() -> std::path::PathBuf {
-    std::env::var_os("KIKU_TEST_DIR")
+    std::env::var_os("KOTOBAR_TEST_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
 }
@@ -71,7 +71,7 @@ fn immediate_dialogue() {
 }
 impl Translator {
     pub fn open(dir: &Path) -> Result<Self> {
-        let exe = dir.parent().unwrap().join("translator/kiku_pool.exe");
+        let exe = dir.parent().unwrap().join("translator/kotobar_pool.exe");
         Ok(Self {
             child: Command::new(exe)
                 .creation_flags(0x08000000)

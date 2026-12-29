@@ -1,13 +1,13 @@
     use super::*;
     fn test_asset_dir() -> PathBuf {
-        std::env::var_os("KIKU_TEST_DIR")
+        std::env::var_os("KOTOBAR_TEST_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
     }
     #[test]
     fn recorded_session_roundtrip() {
         let root = std::env::temp_dir().join(format!(
-            "kiku-transcripts-{}",
+            "kotobar-transcripts-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -46,7 +46,7 @@
     #[ignore = "Measures disk throughput on the current machine"]
     fn transcript_throughput() {
         let root = std::env::temp_dir().join(format!(
-            "kiku-throughput-{}",
+            "kotobar-throughput-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -95,7 +95,7 @@
     #[test]
     fn repeated_sentences_with_delayed_english() {
         let root = std::env::temp_dir().join(format!(
-            "kiku-delay-{}",
+            "kotobar-delay-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -143,7 +143,7 @@
     #[test]
     fn bookmarks_persist_toggle_and_protect_existing_files() {
         let root = std::env::temp_dir().join(format!(
-            "kiku-stars-{}",
+            "kotobar-stars-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -193,7 +193,7 @@
     }
     #[test]
     fn search_handles_kana_romaji_and_late_english() {
-        let bytes="Kiku transcript\nSession\tTest\nJapanese\t電車\nHiragana\tでん しゃ\nRomaji\tDEN SHA\nWord meanings\ttrain\nEnglish\told text\nEnglish update\t0\tCatch the railway\nJapanese\t海\nEnglish\tsea\n".as_bytes();
+        let bytes="KotoBar transcript\nSession\tTest\nJapanese\t電車\nHiragana\tでん しゃ\nRomaji\tDEN SHA\nWord meanings\ttrain\nEnglish\told text\nEnglish update\t0\tCatch the railway\nJapanese\t海\nEnglish\tsea\n".as_bytes();
         let (_, rows) = parse(bytes).unwrap();
         let index = search_index(bytes, &rows);
         for q in ["電車", "デンシャ", "でんしゃ", "Densha", "TrAiN", "Railway"] {
@@ -209,19 +209,19 @@
     }
     #[test]
     fn flashcard_export_roundtrip() {
-        let bytes = "Kiku transcript\nSession\tBookmarks\nJapanese\t駅\nHiragana\tえき\nRomaji\teki\nEnglish\tOld\nJapanese\t海\nWord meanings\tsea\nEnglish\t\nJapanese\t駅\nEnglish\tDuplicate\nEnglish update\t0\tTrain\tstation\nJapanese\t@駅\nEnglish\t=1+1\nJapanese\tIncomplete\nEnglish\tPartial".as_bytes();
+        let bytes = "KotoBar transcript\nSession\tBookmarks\nJapanese\t駅\nHiragana\tえき\nRomaji\teki\nEnglish\tOld\nJapanese\t海\nWord meanings\tsea\nEnglish\t\nJapanese\t駅\nEnglish\tDuplicate\nEnglish update\t0\tTrain\tstation\nJapanese\t@駅\nEnglish\t=1+1\nJapanese\tIncomplete\nEnglish\tPartial".as_bytes();
         let cards = phrase_cards(bytes).unwrap();
         assert_eq!(
             cards,
             "駅\tえき  ·  eki  ·  Train station\n海\tsea\n'@駅\t'=1+1\n"
         );
         assert_eq!(
-            phrase_cards("Kiku transcript\nJapanese\t海\nEnglish\t\"sea\"\n".as_bytes()).unwrap(),
+            phrase_cards("KotoBar transcript\nJapanese\t海\nEnglish\t\"sea\"\n".as_bytes()).unwrap(),
             "海\t\"\"\"sea\"\"\"\n"
         );
-        assert!(phrase_cards(b"Kiku transcript\n").is_err());
+        assert!(phrase_cards(b"KotoBar transcript\n").is_err());
         assert!(phrase_cards(b"Invalid\n").is_err());
-        let root = std::env::temp_dir().join(format!("kiku-cards-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kotobar-cards-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let source = root.join(BOOKMARKS);
         fs::write(&source, bytes).unwrap();
@@ -240,7 +240,7 @@
     #[ignore = "Measures synthetic transcript library reloads"]
     fn library_throughput() {
         let root = std::env::temp_dir().join(format!(
-            "kiku-library-{}",
+            "kotobar-library-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -295,7 +295,7 @@
             paint::init();
         }
         let root = std::env::temp_dir().join(format!(
-            "kiku-reload-{}",
+            "kotobar-reload-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -305,7 +305,7 @@
         let path = root.join("a.txt");
         let extra = root.join(BOOKMARKS);
         let make = |word: &str| {
-            format!("Kiku transcript\nSession\tTest\nJapanese\t駅\nEnglish\ttrain\nJapanese\t海\nEnglish\t{word}\n")
+            format!("KotoBar transcript\nSession\tTest\nJapanese\t駅\nEnglish\ttrain\nJapanese\t海\nEnglish\t{word}\n")
         };
         fs::write(&path, make("sea")).unwrap();
         let mut lib = unsafe { Library::new().unwrap() };
@@ -360,7 +360,7 @@
             paint::init();
         }
         let root = std::env::temp_dir().join(format!(
-            "kiku-position-{}",
+            "kotobar-position-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -369,7 +369,7 @@
         fs::create_dir(&root).unwrap();
         let file = root.join("episode.txt");
         let pos = root.join(POSITIONS);
-        let data="Kiku transcript\nSession\tEpisode one\nJapanese\t海に行こう\nEnglish\tBeach\nJapanese\t今日は友達と一緒に電車に乗って海を見に行きました\nEnglish\tTrain ride\n";
+        let data="KotoBar transcript\nSession\tEpisode one\nJapanese\t海に行こう\nEnglish\tBeach\nJapanese\t今日は友達と一緒に電車に乗って海を見に行きました\nEnglish\tTrain ride\n";
         fs::write(&file, data).unwrap();
         let mut lib = unsafe { Library::new().unwrap() };
         lib.refresh_from(&root, false).unwrap();
@@ -380,7 +380,7 @@
         let mut lib = unsafe { Library::new().unwrap() };
         lib.refresh_from(&root, false).unwrap();
         assert_eq!(lib.revision_start(), (1, 1));
-        if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+        if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
             unsafe {
                 lib.draw()
                     .export(Path::new(&path).join("resume.raw"))
@@ -420,7 +420,7 @@
     fn concurrent_bookmark_edits_preserve_ratings_and_rows() {
         let reader = Reader::open(&test_asset_dir()).unwrap();
         let root = std::env::temp_dir().join(format!(
-            "kiku-marks-{}",
+            "kotobar-marks-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -463,14 +463,14 @@
             paint::init();
         }
         let root = std::env::temp_dir().join(format!(
-            "kiku-merge-{}",
+            "kotobar-merge-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
         fs::create_dir(&root).unwrap();
-        let data="Kiku transcript\nSession\tTest\nJapanese\t海\nEnglish\tsea\nJapanese\t電車\nEnglish\ttrain\n";
+        let data="KotoBar transcript\nSession\tTest\nJapanese\t海\nEnglish\tsea\nJapanese\t電車\nEnglish\ttrain\n";
         for i in 0..6 {
             fs::write(root.join(format!("{i}.txt")), data).unwrap();
         }
@@ -533,7 +533,7 @@
                 rows: vec![("海がきれい".into(), "The sea is beautiful.".into())],
             }];
             lib.refilter();
-            if let Ok(p) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(p) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 lib.draw()
                     .export(Path::new(&p).join("transcripts.raw"))
                     .unwrap()

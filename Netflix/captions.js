@@ -28,9 +28,9 @@ const sel='.player-timedtext-text-container';
 let root,loading,read,prior='',sources=[],stopped=false;
 const pane=document.createElement('div');
 const columns=[];
-pane.id='kiku-readings';pane.setAttribute('aria-hidden','true');
+pane.id='kotobar-readings';pane.setAttribute('aria-hidden','true');
 function clear(){
-  for(const n of sources)n.removeAttribute('data-kiku-matched');
+  for(const n of sources)n.removeAttribute('data-kotobar-matched');
   sources=[];prior='';showSentence('');
   if(pane.isConnected)pane.remove();
 }
@@ -56,9 +56,9 @@ function prepare(){
     }
     status('Loading Japanese dictionary');
     if(prefs.english)api.runtime.sendMessage({warm:true}).catch(()=>{});
-    loading=kikuReader(f=>api.runtime.getURL(f)).then(fn=>{
+    loading=kotobarReader(f=>api.runtime.getURL(f)).then(fn=>{
       fn('日本語を勉強しています。');read=fn;update();
-    }).catch(e=>{clear();stopped=true;status('Reader failed · '+e.name+' '+e.message.slice(0,100));console.warn('Kiku',e)});
+    }).catch(e=>{clear();stopped=true;status('Reader failed · '+e.name+' '+e.message.slice(0,100));console.warn('KotoBar',e)});
   }
 }
 let warming=false;
@@ -88,7 +88,7 @@ function update(){
   const lines=[],match=[],staged=[];
   for(const el of nodes){
     // The player can hide a cue without removing its text. Ignore opacity
-    // because Kiku itself makes the original text transparent.
+    // because KotoBar itself makes the original text transparent.
     if(el.closest('[hidden]') || (el.checkVisibility && !el.checkVisibility({visibilityProperty:true,checkVisibilityCSS:true}))){
       if(prefs.english&&!document.hidden&&el.matches(sel)&&staged.length<3){
         const text=cueKey(clean(el));
@@ -139,12 +139,12 @@ function update(){
     pane.style.setProperty('--size','clamp(14px,'+(2.2*factor)+'vw,'+(44*factor)+'px)');
     pane.style.setProperty('--bottom',prefs.bottom+'vh');
     if(pane.parentNode!==target)target.append(pane);
-    for(const el of sources)if(!match.includes(el))el.removeAttribute('data-kiku-matched');
-    for(const el of match)if(!el.hasAttribute('data-kiku-matched'))el.setAttribute('data-kiku-matched','');
+    for(const el of sources)if(!match.includes(el))el.removeAttribute('data-kotobar-matched');
+    for(const el of match)if(!el.hasAttribute('data-kotobar-matched'))el.setAttribute('data-kotobar-matched','');
     if(!pane.hasAttribute('data-ready'))pane.setAttribute('data-ready','');
     sources=match;prior=key;showSentence(prefs.english?key:'',words,pane);
     measure(start);status('Showing Japanese readings');
-  }catch(e){clear();console.warn('Kiku',e)}
+  }catch(e){clear();console.warn('KotoBar',e)}
 }
 const watch=new MutationObserver(update);
 const attach=new MutationObserver(changes=>{

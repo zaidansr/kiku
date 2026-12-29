@@ -1,6 +1,6 @@
 # Included components
 
-Kiku beta includes the Windows app and an offline English translator.
+KotoBar beta includes the Windows app and an offline English translator.
 
 - Speech engine and model — whisper.cpp 1.8.7 and OpenAI Whisper small Q5_1. See Whisper-LICENSE. CPU runtime downloaded from https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.7.
 - Speech detection — Silero VAD 6.2.0. See Silero-LICENSE.

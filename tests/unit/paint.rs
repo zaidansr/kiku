@@ -1,7 +1,7 @@
 use super::*;
 
 fn test_asset_dir() -> std::path::PathBuf {
-    std::env::var_os("KIKU_TEST_DIR")
+    std::env::var_os("KOTOBAR_TEST_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
 }
@@ -109,7 +109,7 @@ fn toolbar_controls() {
     assert_eq!(control(475), Options);
     assert_eq!(control(513), Control::Bookmark);
     assert_eq!(control(560), Control::Home);
-    if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+    if let std::result::Result::Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
         unsafe {
             init();
             let dir = std::path::Path::new(&path);
@@ -453,7 +453,7 @@ fn live_caption_english_reserve_and_wrapping_preview() {
             }
         }
 
-        if let std::result::Result::Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+        if let std::result::Result::Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
             let dir = std::path::Path::new(&path);
             let mut meta = serde_json::Map::new();
             let mut save = |name: &str, c: &Canvas, alpha: u8| {

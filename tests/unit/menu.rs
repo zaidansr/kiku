@@ -15,7 +15,7 @@
             m.move_selection(false);
             assert_eq!(m.hovered, Some(m.items.len() - 1));
             assert!(m.items.iter().any(|r| r.id == 203));
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 m.draw()
                     .export(std::path::Path::new(&path).join("menu.raw"))
                     .unwrap();
@@ -86,7 +86,7 @@
             m.rebuild();
             assert_eq!(m.hit(365, 75), Some(0));
             assert_eq!(m.hit(366, 75), None);
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            if let Ok(path) = std::env::var("KOTOBAR_STUDY_PREVIEW") {
                 let c = m.draw();
                 assert_eq!(c.height(), H);
                 c.export(std::path::Path::new(&path).join("menu-narrow-380.raw"))

@@ -7,8 +7,8 @@ import ScreenCaptureKit
 
 func readJapanese(_ text: String) async -> [[String]] {
     await Task.detached(priority: .userInitiated) {
-        guard let result = text.withCString({ kiku_read($0) }) else { return [[String]]() }
-        defer { kiku_free(result) }
+        guard let result = text.withCString({ kotobar_read($0) }) else { return [[String]]() }
+        defer { kotobar_free(result) }
         return String(cString: result).split(separator: "\n").map {
             $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
         }.filter { $0.count == 4 }
@@ -47,7 +47,7 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 655, height: 200),
                                  styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
                                  backing: .buffered, defer: false)
-            window.title = "Kiku"
+            window.title = "KotoBar"
             window.level = .floating
             window.hidesOnDeactivate = false
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -106,7 +106,7 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
                         }
                     }
                     let capture = SCStream(filter: filter, configuration: settings, delegate: sink)
-                    try capture.addStreamOutput(sink, type: .audio, sampleHandlerQueue: DispatchQueue(label:"app.kiku.audio"))
+                    try capture.addStreamOutput(sink, type: .audio, sampleHandlerQueue: DispatchQueue(label:"app.kotobar.audio"))
                     stream = capture
                     output = sink
                     try await capture.startCapture()
@@ -219,17 +219,17 @@ private struct FloatingCaptions: View {
 }
 #endif
 
-@main struct KikuApp: App {
+@main struct KotoBarApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView().preferredColorScheme(.light).task {
                 #if os(macOS) || targetEnvironment(simulator)
-                if ProcessInfo.processInfo.arguments.contains("--kiku-smoke-test") {
+                if ProcessInfo.processInfo.arguments.contains("--kotobar-smoke-test") {
                     let answer = await readJapanese("日本語")
                     let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                     try? FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
                     if answer.first == ["日本語", "にほんご", "nihongo", "Japanese"] {
-                        try? "passed".write(to: path.appendingPathComponent("kiku-test-ok"), atomically: true, encoding: .utf8)
+                        try? "passed".write(to: path.appendingPathComponent("kotobar-test-ok"), atomically: true, encoding: .utf8)
                     }
                 }
                 #endif

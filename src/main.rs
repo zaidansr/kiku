@@ -31,7 +31,7 @@ fn prepare_cuda_cache(
     if !root.is_absolute() {
         return None;
     }
-    let cache = root.join("Kiku").join("kernel-cache");
+    let cache = root.join("KotoBar").join("kernel-cache");
     std::fs::create_dir_all(&cache).ok()?;
     Some(cache)
 }

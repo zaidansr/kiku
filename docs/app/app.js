@@ -112,7 +112,7 @@ function item(parent,title,subtitle,open,remove) {
   row.append(button);
   if (remove) {
     const del = element('button','Remove');
-    del.onclick = () => { if (confirm('Remove “'+title.slice(0,60)+'” from Kiku?')) { remove(); persist(); library(); starLabels(); } };
+    del.onclick = () => { if (confirm('Remove “'+title.slice(0,60)+'” from KotoBar?')) { remove(); persist(); library(); starLabels(); } };
     row.append(del);
   }
   parent.append(row);
@@ -171,11 +171,11 @@ if (!capture.supported) {
   $('source').add(new Option('Browser tab','tab'));
   $('source').onchange = () => $('privacy').textContent = ($('source').value==='tab' ?
     'Select a tab and share its audio. Protected video may block playback.' : 'Play Japanese on a nearby speaker.')+
-    ' Your browser may send audio to its speech service. Keep Kiku open.';
+    ' Your browser may send audio to its speech service. Keep KotoBar open.';
 }
 function parse(text) {
   const rows = text.replace(/^\uFEFF/,'').replace(/\r/g,'').split('\n');
-  if (rows[0].trim()==='Kiku transcript') {
+  if (['Kiku transcript','KotoBar transcript'].includes(rows[0].trim())) {
     const result = [];
     for (const row of rows) {
       if (row.startsWith('Japanese\t') && row.slice(9).trim()) result.push({jp:row.slice(9).trim()});
@@ -261,7 +261,7 @@ function page() {
   render($('page'),lines[index]); starLabels();
 }
 function openLines(input,stored=null,startAt=0) {
-  if (!input.length) return notify('No Japanese found. Try Japanese text, SRT, VTT or a Kiku transcript.');
+  if (!input.length) return notify('No Japanese found. Try Japanese text, SRT, VTT or a KotoBar transcript.');
   detach();
   $('watch').hidden = !input.every((row,i)=>Number.isFinite(row.at) && (!i || row.at>=input[i-1].at));
   lines = input; session = stored; index = startAt;
@@ -317,7 +317,7 @@ $('export').onclick = async () => {
       const words = line.words || await readJapanese(line.jp);
       rows.push([line.jp,[words.map(w=>w[1]).join(' '),words.map(w=>w[2]).join(' '),line.en || words.map(w=>w[3]).filter(Boolean).join(' · ')].join(' / ')].map(cell).join('\t'));
     }
-    const link = element('a'); link.download = 'Kiku.tsv';
+    const link = element('a'); link.download = 'KotoBar.tsv';
     link.href = URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/tab-separated-values;charset=utf-8'}));
     document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(link.href),60000);
   } catch { notify('Connect to download the dictionary and try again.'); }
@@ -360,5 +360,5 @@ $('help').onclick = () => document.querySelector('dialog').showModal();
 $('close').onclick = () => document.querySelector('dialog').close();
 show(current,'Example'); historyList(); navigate('listen');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => {
-  $('offline').textContent = 'After the first online lookup, Kiku caches the reader for offline use when storage allows. Live captions may still need internet.';
+  $('offline').textContent = 'After the first online lookup, KotoBar caches the reader for offline use when storage allows. Live captions may still need internet.';
 }).catch(()=> $('offline').textContent='Offline storage is unavailable in this browser.');

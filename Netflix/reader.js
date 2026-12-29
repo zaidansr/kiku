@@ -1,6 +1,6 @@
 // Resource and UTF-8 adapter for the Rust WebAssembly reader.
-async function kikuReader(url){
- const module=await fetch(url('kiku.wasm'));
+async function kotobarReader(url){
+ const module=await fetch(url('kotobar.wasm'));
  const {instance}=await WebAssembly.instantiate(await module.arrayBuffer());
  const rust=instance.exports;
  async function stream(slot,file,len){

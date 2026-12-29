@@ -42,28 +42,28 @@ if errorlevel 1 (
 )
 
 if "%BUILD_APP%"=="1" (
-  echo Building Kiku Windows app ^(release^)...
+  echo Building KotoBar Windows app ^(release^)...
   cargo build --release --locked --target-dir target
   if errorlevel 1 goto :build_failed
   if not exist "app" mkdir "app"
-  copy /Y "target\release\kiku.exe" "app\kiku.exe" >nul
+  copy /Y "target\release\kotobar.exe" "app\kotobar.exe" >nul
   if errorlevel 1 (
-    echo Failed to copy target\release\kiku.exe to app\kiku.exe. Close Kiku if it is running and retry.
+    echo Failed to copy target\release\kotobar.exe to app\kotobar.exe. Close KotoBar if it is running and retry.
     goto :build_failed
   )
-  echo Staged app\kiku.exe
+  echo Staged app\kotobar.exe
 )
 
 if "%BUILD_TRANSLATOR%"=="1" (
-  echo Building Kiku offline translator ^(release^)...
+  echo Building KotoBar offline translator ^(release^)...
   cargo build --manifest-path "translator\Cargo.toml" --release --locked --target-dir "translator\target"
   if errorlevel 1 goto :build_failed
-  copy /Y "translator\target\release\kiku_translate.exe" "translator\kiku_pool.exe" >nul
+  copy /Y "translator\target\release\kotobar_translate.exe" "translator\kotobar_pool.exe" >nul
   if errorlevel 1 (
-    echo Failed to copy translator\target\release\kiku_translate.exe to translator\kiku_pool.exe. Close Kiku if it is running and retry.
+    echo Failed to copy translator\target\release\kotobar_translate.exe to translator\kotobar_pool.exe. Close KotoBar if it is running and retry.
     goto :build_failed
   )
-  echo Staged translator\kiku_pool.exe
+  echo Staged translator\kotobar_pool.exe
 )
 
 popd >nul 2>&1
@@ -86,9 +86,9 @@ exit /b 1
 :usage
 echo Usage: build.cmd [--app-only ^| --translator-only ^| --help]
 echo.
-echo   ^(no arguments^)    Build and stage both app\kiku.exe and translator\kiku_pool.exe.
-echo   --app-only        Build and stage only app\kiku.exe.
-echo   --translator-only Build and stage only translator\kiku_pool.exe.
+echo   ^(no arguments^)    Build and stage both app\kotobar.exe and translator\kotobar_pool.exe.
+echo   --app-only        Build and stage only app\kotobar.exe.
+echo   --translator-only Build and stage only translator\kotobar_pool.exe.
 echo.
 echo Next step for a portable Windows x64 bundle:
 echo   powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -PreparedApp ^<bundle-dir^> -UseLocalBuild -Destination ^<output-dir^>

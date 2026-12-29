@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Kiku-Android
+          name: KotoBar-Android
           run-id: 49747004795
           github-token: ${{ github.token }}
       - name: Start Android
@@ -24,11 +24,11 @@ jobs:
           sdkmanager "system-images;android-30;default;x86_64" "emulator" >/dev/null
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd -n kiku -k "system-images;android-30;default;x86_64" --device pixel_4
-          find "$HOME" -name kiku.ini -print 2>/dev/null || true
+          echo no | avdmanager create avd -n kotobar -k "system-images;android-30;default;x86_64" --device pixel_4
+          find "$HOME" -name kotobar.ini -print 2>/dev/null || true
           "$ANDROID_HOME/emulator/emulator" -list-avds
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" @kiku -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -no-skin -memory 2048 > emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" @kotobar -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -no-skin -memory 2048 > emulator.log 2>&1 &
           pid=$!
           for i in {1..95}; do
             if ! kill -0 "$pid"; then tail -60 emulator.log; exit 1; fi
@@ -41,7 +41,7 @@ jobs:
           adb shell wm density 360
       - name: Launch Android app
         run: |
-          adb install Kiku-Android.apk
+          adb install KotoBar-Android.apk
           python3 native/android/test.py
       - if: failure()
         run: tail -50 emulator.log

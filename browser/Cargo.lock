@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kiku_web"
+name = "kotobar_web"
 version = "1.0.0"
 dependencies = [
  "anyhow",

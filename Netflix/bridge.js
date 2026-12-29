@@ -5,7 +5,7 @@ let port,serial=0,busy,next,idle;
 const recent=new Map();
 function connect(){
   if(!port){
-   const p=port=chrome.runtime.connectNative('local.kiku.translate');
+   const p=port=chrome.runtime.connectNative('local.kotobar.translate');
    p.onMessage.addListener(m=>{
     if(p!==port||m.id!==busy?.id)return;
     if(m.parts?.length){

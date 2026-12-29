@@ -1,4 +1,4 @@
-/* Kiku offline reader. Loads the existing Rust/UniDic engine in a worker on first use.
+/* KotoBar offline reader. Loads the existing Rust/UniDic engine in a worker on first use.
  * Dictionary licensing and provenance: dictionary/README.md.
  */
 (() => {
@@ -51,7 +51,7 @@
       ? body.stream().pipeThrough(new DecompressionStream('gzip')) : body.stream();
   }
   async function initialize() {
-    const wasm = await new Response(await resource('kiku.wasm')).arrayBuffer();
+    const wasm = await new Response(await resource('kotobar.wasm')).arrayBuffer();
     const {instance} = await WebAssembly.instantiate(wasm);
     const rust = instance.exports;
     for (const [slot, name, size] of [[0, 'readings.bin', 34338242], [1, 'matrix.bin', 71544726]]) {

@@ -1,6 +1,6 @@
 // Content-side adapter. The Japanese rows never wait for the model.
 const sentence=document.createElement('div');
-sentence.className='kiku-sentence';
+sentence.className='kotobar-sentence';
 const translations=new Map(),prepared=new Set();
 let preparedCount=0,preparedHits=0;
 let sentenceKey='',pendingKey='';

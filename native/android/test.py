@@ -2,8 +2,8 @@ import re, subprocess, time, xml.etree.ElementTree as ET
 def adb(*args):
     return subprocess.check_output(['adb',*args],text=True)
 def inspect():
-    adb("shell","uiautomator","dump","/sdcard/kiku.xml")
-    return ET.fromstring(adb("exec-out","cat","/sdcard/kiku.xml"))
+    adb("shell","uiautomator","dump","/sdcard/kotobar.xml")
+    return ET.fromstring(adb("exec-out","cat","/sdcard/kotobar.xml"))
 def tap(label):
     for node in inspect().iter("node"):
         if node.get("text","").lower() == label.lower():
@@ -12,7 +12,7 @@ def tap(label):
             time.sleep(.5)
             return
     raise AssertionError(label)
-adb("shell","am","start","-W","app.kiku/.MainActivity")
+adb("shell","am","start","-W","app.kotobar/.MainActivity")
 time.sleep(2)
 tap("Read")
 tap("Try an example")

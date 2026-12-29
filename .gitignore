@@ -12,7 +12,7 @@ node_modules/
 *.gguf
 /app/
 translator/model/
-translator/kiku.json
+translator/kotobar.json
 Netflix/*.bin
 Netflix/*.wasm
 work/

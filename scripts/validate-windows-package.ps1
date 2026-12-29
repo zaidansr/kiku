@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Validates a packaged Kiku Windows x64 portable folder before distribution or launch.
+Validates a packaged KotoBar Windows x64 portable folder before distribution or launch.
 
 .DESCRIPTION
 Checks required runtime assets, UniDic-lite 1.0.8 dictionary integrity, notices,
 x64 PE headers, CPU-first vs optional GPU DLL imports, bundle hygiene (no user data,
-caches, or stray executables), and Start Kiku.cmd preflight execution.
+caches, or stray executables), and Start KotoBar.cmd preflight execution.
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +23,7 @@ $ExpectedSysDicBytes = 187680870L
 $ExpectedMatrixBinBytes = 71544726L
 
 $RequiredAppFiles = @(
-    'kiku.exe',
+    'kotobar.exe',
     'sys.dic',
     'matrix.bin',
     'ggml-small-q5_1.bin',
@@ -38,7 +38,7 @@ $RequiredAppFiles = @(
 )
 
 $RequiredTranslatorFiles = @(
-    'kiku_pool.exe',
+    'kotobar_pool.exe',
     'onnxruntime-1.20.1.dll',
     'LICENSE'
 )
@@ -228,7 +228,7 @@ $addError = {
 }
 
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
-    Write-Error "Package directory not found: $Path. Extract the Kiku ZIP or run scripts/package-windows.ps1 first."
+    Write-Error "Package directory not found: $Path. Extract the KotoBar ZIP or run scripts/package-windows.ps1 first."
     exit 1
 }
 
@@ -256,7 +256,7 @@ function Test-RequiredFile {
 }
 
 # 1. Required root files
-Test-RequiredFile 'Start Kiku.cmd' | Out-Null
+Test-RequiredFile 'Start KotoBar.cmd' | Out-Null
 Test-RequiredFile 'READ ME FIRST.txt' | Out-Null
 
 # 2. Required app files
@@ -287,12 +287,12 @@ foreach ($name in $RequiredLicenseFiles) {
 # 5. PE architecture and CPU vs optional GPU DLL import checks
 $detectedGpu = $false
 $peTargets = @(
-    'app\kiku.exe',
+    'app\kotobar.exe',
     'app\whisper.dll',
     'app\ggml.dll',
     'app\ggml-base.dll',
     'app\ggml-cpu.dll',
-    'translator\kiku_pool.exe',
+    'translator\kotobar_pool.exe',
     'translator\onnxruntime-1.20.1.dll'
 )
 
@@ -346,7 +346,7 @@ if (-not $AllowGpu -and $cudaDllFilesInApp.Count -gt 0) {
 # 6. Bundle hygiene: disallow stray executables, caches, debug symbols, or user data
 $allFiles = @(Get-ChildItem -LiteralPath $root -File -Recurse)
 $allDirs = @(Get-ChildItem -LiteralPath $root -Directory -Recurse)
-$allowedExes = @('app\kiku.exe', 'translator\kiku_pool.exe')
+$allowedExes = @('app\kotobar.exe', 'translator\kotobar_pool.exe')
 
 foreach ($d in $allDirs) {
     $relDir = $d.FullName.Substring($root.Length).TrimStart('\')
@@ -360,7 +360,7 @@ foreach ($f in $allFiles) {
     $relFile = $f.FullName.Substring($root.Length).TrimStart('\')
     $lower = $relFile.ToLowerInvariant()
     if ($lower.EndsWith('.exe') -and ($allowedExes -notcontains $lower)) {
-        & $addError "Unexpected executable in package: $relFile (only app\kiku.exe and translator\kiku_pool.exe are allowed)."
+        & $addError "Unexpected executable in package: $relFile (only app\kotobar.exe and translator\kotobar_pool.exe are allowed)."
     }
     if (
         $lower -like '*kernel-cache*' -or
@@ -370,15 +370,15 @@ foreach ($f in $allFiles) {
         $lower -like '*reading-v1*' -or
         $lower -like '*.lock' -or
         $lower -like '*.pdb' -or
-        $lower -like '*.kiku' -or
-        $lower -eq 'translator\kiku.json'
+        $lower -like '*.kotobar' -or
+        $lower -eq 'translator\kotobar.json'
     ) {
         & $addError "Forbidden user data, cache, or debug file in package: $relFile"
     }
 }
 
 # 7. Launcher preflight check
-$launcher = Join-Path $root 'Start Kiku.cmd'
+$launcher = Join-Path $root 'Start KotoBar.cmd'
 if (-not $SkipLauncherCheck -and (Test-Path -LiteralPath $launcher -PathType Leaf)) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'cmd.exe'
@@ -387,19 +387,19 @@ if (-not $SkipLauncherCheck -and (Test-Path -LiteralPath $launcher -PathType Lea
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    $psi.EnvironmentVariables['KIKU_NO_PAUSE'] = '1'
+    $psi.EnvironmentVariables['KOTOBAR_NO_PAUSE'] = '1'
     $proc = [System.Diagnostics.Process]::Start($psi)
     $stdout = $proc.StandardOutput.ReadToEnd()
     $stderr = $proc.StandardError.ReadToEnd()
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
         $detail = ($stdout + "`n" + $stderr).Trim()
-        & $addError "Start Kiku.cmd --check failed (exit $($proc.ExitCode)): $detail"
+        & $addError "Start KotoBar.cmd --check failed (exit $($proc.ExitCode)): $detail"
     }
 }
 
 if ($errors.Count -gt 0) {
-    Write-Host "Kiku Windows package validation FAILED ($($errors.Count) issue(s)) for: $root"
+    Write-Host "KotoBar Windows package validation FAILED ($($errors.Count) issue(s)) for: $root"
     foreach ($err in $errors) {
         Write-Host "  - $err"
     }
@@ -407,5 +407,5 @@ if ($errors.Count -gt 0) {
 }
 
 $mode = if ($detectedGpu) { 'GPU (optional NVIDIA CUDA)' } else { 'CPU-only' }
-Write-Host "OK: Valid Kiku Windows x64 package ($mode, $($allFiles.Count) files): $root"
+Write-Host "OK: Valid KotoBar Windows x64 package ($mode, $($allFiles.Count) files): $root"
 exit 0

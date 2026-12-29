@@ -108,15 +108,15 @@ pub struct Menu {
 impl Menu {
     pub unsafe fn new() -> anyhow::Result<Self> {
         let hwnd = crate::paint::create_window(
-            "KikuOptions",
-            "Kiku viewing options",
+            "KotoBarOptions",
+            "KotoBar viewing options",
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             W,
             H,
             Some(handler),
             false,
         );
-        anyhow::ensure!(!hwnd.is_null(), "Could not create Kiku options");
+        anyhow::ensure!(!hwnd.is_null(), "Could not create KotoBar options");
         Ok(Self {
             hwnd,
             items: vec![],

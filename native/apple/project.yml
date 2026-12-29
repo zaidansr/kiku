@@ -1,4 +1,4 @@
-name: Kiku
+name: KotoBar
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -12,17 +12,17 @@ settings:
     INFOPLIST_KEY_NSMicrophoneUsageDescription: "Listen for Japanese speech when you start the microphone."
     INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Turn Japanese speech into captions and readings."
     INFOPLIST_KEY_NSAudioCaptureUsageDescription: "Follow Japanese speech playing on your Mac."
-    INFOPLIST_KEY_CFBundleDisplayName: Kiku
-    PRODUCT_BUNDLE_IDENTIFIER: app.kiku.reader
-    PRODUCT_NAME: Kiku
+    INFOPLIST_KEY_CFBundleDisplayName: KotoBar
+    PRODUCT_BUNDLE_IDENTIFIER: app.kotobar.reader
+    PRODUCT_NAME: KotoBar
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: 1
-    OTHER_LDFLAGS: ["$(inherited)", "-lkiku_native"]
+    OTHER_LDFLAGS: ["$(inherited)", "-lkotobar_native"]
     "LIBRARY_SEARCH_PATHS[sdk=macosx*]": "$(SRCROOT)/lib/mac"
     "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/lib/ios"
     "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/lib/sim"
 targets:
-  KikuMac:
+  KotoBarMac:
     type: application
     platform: macOS
     info:
@@ -32,8 +32,8 @@ targets:
         NSSpeechRecognitionUsageDescription: Turn Japanese speech into readable captions.
         NSAudioCaptureUsageDescription: Read Japanese speech playing on your Mac.
         NSHighResolutionCapable: true
-    sources: [Kiku.swift, UI.swift, credits.txt, Assets.xcassets]
-  KikuMobile:
+    sources: [KotoBar.swift, UI.swift, credits.txt, Assets.xcassets]
+  KotoBarMobile:
     type: application
     platform: iOS
     info:
@@ -43,7 +43,7 @@ targets:
         NSSpeechRecognitionUsageDescription: Turn Japanese speech into readable captions.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-    sources: [Kiku.swift, UI.swift, credits.txt, Assets.xcassets]
+    sources: [KotoBar.swift, UI.swift, credits.txt, Assets.xcassets]
     settings:
       TARGETED_DEVICE_FAMILY: "1,2"
       INFOPLIST_KEY_UILaunchScreen_Generation: YES

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum Kiku {
+private enum KotoBar {
     static let ink = Color(red: 0.13, green: 0.22, blue: 0.19)
     static let green = Color(red: 0.24, green: 0.40, blue: 0.31)
     static let cream = Color(red: 0.97, green: 0.96, blue: 0.92)
@@ -9,7 +9,7 @@ private enum Kiku {
 
 struct ContentView: View {
     @StateObject private var listener = Listener()
-    @AppStorage("kiku.saved.phrases") private var savedJSON = "[]"
+    @AppStorage("kotobar.saved.phrases") private var savedJSON = "[]"
     @State private var page = "Home"
     @State private var text = "木漏れ日の中を歩く。"
     @State private var words: [[String]] = []
@@ -32,8 +32,8 @@ struct ContentView: View {
                     HStack {
                         if !wide { brand }
                         Spacer()
-                        Text("JAPANESE STUDY").font(.system(size: 9, weight: .semibold, design: .rounded)).tracking(1.8).foregroundStyle(Kiku.green)
-                        Button { showCredits = true } label: { Image(systemName: "info.circle") }.buttonStyle(.plain).accessibilityLabel("About Kiku and credits")
+                        Text("JAPANESE STUDY").font(.system(size: 9, weight: .semibold, design: .rounded)).tracking(1.8).foregroundStyle(KotoBar.green)
+                        Button { showCredits = true } label: { Image(systemName: "info.circle") }.buttonStyle(.plain).accessibilityLabel("About KotoBar and credits")
                     }.padding(.horizontal, wide ? 36 : 20).padding(.vertical, 20)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
@@ -48,9 +48,9 @@ struct ContentView: View {
                     }
                     if !wide { bottomNavigation }
                 }
-            }.background(Kiku.cream).foregroundStyle(Kiku.ink)
+            }.background(KotoBar.cream).foregroundStyle(KotoBar.ink)
         }
-        .tint(Kiku.green)
+        .tint(KotoBar.green)
         .onDisappear { listener.stop() }
         .onAppear { listener.onFinal = { value in if page == "Listen" { text = value } } }
         .onChange(of: page) { _, _ in if listener.active { listener.stop() } }
@@ -58,7 +58,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 brand
                 Text("Japanese, one small discovery at a time.").font(.title2)
-                Text("Speech recognition may use Apple services. Saved phrases stay on this device. Kiku’s readings and glosses are learning aids. Context can change meaning.").font(.body)
+                Text("Speech recognition may use Apple services. Saved phrases stay on this device. KotoBar’s readings and glosses are learning aids. Context can change meaning.").font(.body)
                 ScrollView { Text(credits).font(.caption).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                 Button("Done") { showCredits = false }.buttonStyle(.borderedProminent)
             }.padding(28).frame(minWidth: 300, idealWidth: 480, minHeight: 320)
@@ -68,8 +68,8 @@ struct ContentView: View {
     private var brand: some View {
         HStack(spacing: 9) {
             Image(systemName: "waveform").font(.title2).foregroundStyle(.white).padding(7).background(Color(red: 0.91, green: 0.32, blue: 0.22), in: RoundedRectangle(cornerRadius: 10))
-            Text("Kiku").font(.system(size: 29, weight: .semibold, design: .serif)).tracking(-1)
-            Text("聞く").font(.caption).foregroundStyle(Kiku.green)
+            Text("KotoBar").font(.system(size: 29, weight: .semibold, design: .serif)).tracking(-1)
+            Text("聞く").font(.caption).foregroundStyle(KotoBar.green)
         }
     }
     private var sidebar: some View {
@@ -80,50 +80,50 @@ struct ContentView: View {
                     Button { navigate(item.0) } label: {
                         HStack(spacing: 13) { Image(systemName: item.1).frame(width: 22); Text(item.0); Spacer() }
                             .font(.system(size: 14, weight: page == item.0 ? .semibold : .regular)).padding(13)
-                            .background(page == item.0 ? Kiku.green.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                            .background(page == item.0 ? KotoBar.green.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
                     }.buttonStyle(.plain)
                 }
             }
             Spacer()
-            Text("耳をすませて。\nMake room for discovery.").font(.system(size: 13, design: .serif)).lineSpacing(7).foregroundStyle(Kiku.green)
+            Text("耳をすませて。\nMake room for discovery.").font(.system(size: 13, design: .serif)).lineSpacing(7).foregroundStyle(KotoBar.green)
         }.padding(20).background(Color.white.opacity(0.48))
     }
     private var bottomNavigation: some View {
         HStack {
             ForEach(pages, id: \.0) { item in
                 Button { navigate(item.0) } label: {
-                    VStack(spacing: 5) { Image(systemName: item.1).font(.system(size: 18)); Text(item.0).font(.system(size: 10)) }.frame(maxWidth: .infinity).foregroundStyle(page == item.0 ? Kiku.green : Kiku.ink.opacity(0.55))
+                    VStack(spacing: 5) { Image(systemName: item.1).font(.system(size: 18)); Text(item.0).font(.system(size: 10)) }.frame(maxWidth: .infinity).foregroundStyle(page == item.0 ? KotoBar.green : KotoBar.ink.opacity(0.55))
                 }.buttonStyle(.plain)
             }
         }.padding(.vertical, 14).background(.regularMaterial)
     }
     private func heading(_ eyebrow: String, _ title: String, _ subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(eyebrow.uppercased()).font(.system(size: 10, weight: .bold)).tracking(2).foregroundStyle(Kiku.green)
+            Text(eyebrow.uppercased()).font(.system(size: 10, weight: .bold)).tracking(2).foregroundStyle(KotoBar.green)
             Text(title).font(.system(size: 38, weight: .regular, design: .serif))
-            Text(subtitle).font(.system(size: 15)).foregroundStyle(Kiku.ink.opacity(0.65)).lineSpacing(5)
+            Text(subtitle).font(.system(size: 15)).foregroundStyle(KotoBar.ink.opacity(0.65)).lineSpacing(5)
         }
     }
     private var home: some View {
         Group {
-            heading("Welcome to Kiku", "Japanese, one phrase at a time.", "Listen to Japanese, explore a sentence, and save useful phrases.")
+            heading("Welcome to KotoBar", "Japanese, one phrase at a time.", "Listen to Japanese, explore a sentence, and save useful phrases.")
             VStack(alignment: .leading, spacing: 22) {
                 HStack { Label("A MOMENT IN JAPANESE", systemImage: "sun.max").font(.system(size: 10, weight: .bold)).tracking(1.5); Spacer(); Text("01").font(.caption.monospaced()) }
                 Text("木漏れ日").font(.system(size: 48, design: .serif))
-                Text("こもれび  ·  komorebi").font(.system(size: 16)).foregroundStyle(Kiku.green)
+                Text("こもれび  ·  komorebi").font(.system(size: 16)).foregroundStyle(KotoBar.green)
                 Text("Sunlight filtering through the trees.").font(.system(size: 22, design: .serif))
                 Button { text = "木漏れ日"; navigate("Read"); analyze() } label: { Label("Explore this word", systemImage: "arrow.right") }.buttonStyle(.bordered)
-            }.padding(28).frame(maxWidth: .infinity, alignment: .leading).background(Kiku.gold.opacity(0.18), in: RoundedRectangle(cornerRadius: 24))
+            }.padding(28).frame(maxWidth: .infinity, alignment: .leading).background(KotoBar.gold.opacity(0.18), in: RoundedRectangle(cornerRadius: 24))
             HStack(alignment: .top, spacing: 16) {
                 discovery("Listen", "waveform", "Catch a phrase", "Turn spoken Japanese into something you can explore.")
                 discovery("Read", "text.book.closed", "Follow your curiosity", "Bring a sentence. Discover its sounds and meanings.")
             }
-            Label("\(saved.count) phrases collected in your library", systemImage: "bookmark").font(.caption).foregroundStyle(Kiku.green)
+            Label("\(saved.count) phrases collected in your library", systemImage: "bookmark").font(.caption).foregroundStyle(KotoBar.green)
         }
     }
     private func discovery(_ destination: String, _ icon: String, _ title: String, _ subtitle: String) -> some View {
         Button { navigate(destination) } label: {
-            VStack(alignment: .leading, spacing: 13) { Image(systemName: icon).font(.title2).foregroundStyle(Kiku.green); Text(title).font(.system(size: 20, design: .serif)); Text(subtitle).font(.caption).lineSpacing(4).foregroundStyle(Kiku.ink.opacity(0.65)); Image(systemName: "arrow.up.right") }.frame(maxWidth: .infinity, alignment: .leading).padding(20).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 20))
+            VStack(alignment: .leading, spacing: 13) { Image(systemName: icon).font(.title2).foregroundStyle(KotoBar.green); Text(title).font(.system(size: 20, design: .serif)); Text(subtitle).font(.caption).lineSpacing(4).foregroundStyle(KotoBar.ink.opacity(0.65)); Image(systemName: "arrow.up.right") }.frame(maxWidth: .infinity, alignment: .leading).padding(20).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 20))
         }.buttonStyle(.plain)
     }
     private var listen: some View {
@@ -131,7 +131,7 @@ struct ContentView: View {
             heading("Listen", "Japanese, as you hear it.", "Start recording to see a transcript and live readings.")
             liveCaptions
             VStack(spacing: 22) {
-                Image(systemName: listener.active ? "waveform.circle.fill" : "mic.circle").font(.system(size: 76, weight: .ultraLight)).foregroundStyle(Kiku.green).symbolEffect(.pulse, isActive: listener.active)
+                Image(systemName: listener.active ? "waveform.circle.fill" : "mic.circle").font(.system(size: 76, weight: .ultraLight)).foregroundStyle(KotoBar.green).symbolEffect(.pulse, isActive: listener.active)
                 Text(listener.active ? "Listening…" : "Ready when you are").font(.system(size: 24, design: .serif))
                 #if os(macOS)
                 if listener.active {
@@ -182,7 +182,7 @@ struct ContentView: View {
         }
     }
     private func captionColor(_ index: Int) -> Color {
-        let colors = [Kiku.green, Color(red: 0.25, green: 0.37, blue: 0.62), Color(red: 0.62, green: 0.32, blue: 0.28), Color(red: 0.51, green: 0.34, blue: 0.60)]
+        let colors = [KotoBar.green, Color(red: 0.25, green: 0.37, blue: 0.62), Color(red: 0.62, green: 0.32, blue: 0.28), Color(red: 0.51, green: 0.34, blue: 0.60)]
         return colors[index % colors.count]
     }
     private var reader: some View {
@@ -196,7 +196,7 @@ struct ContentView: View {
             if loading { ProgressView().frame(maxWidth: .infinity) }
             ForEach(Array(words.enumerated()), id: \.offset) { _, word in
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack { Text(word.first ?? "").font(.system(size: 27, design: .serif)); Spacer(); Text(word.count > 1 ? word[1] : "").foregroundStyle(Kiku.green) }
+                    HStack { Text(word.first ?? "").font(.system(size: 27, design: .serif)); Spacer(); Text(word.count > 1 ? word[1] : "").foregroundStyle(KotoBar.green) }
                     if word.count > 2 { Text(word[2]).font(.caption).foregroundStyle(.secondary) }
                     if word.count > 3 { Text(word[3]).font(.body) }
                 }.textSelection(.enabled).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
@@ -222,12 +222,12 @@ struct ContentView: View {
             if saved.isEmpty { empty("rectangle.on.rectangle", "A little collection goes a long way.", "Save a phrase in Read to begin practicing.") }
             else {
                 let phrase = saved[practiceIndex % saved.count]
-                Text("\(practiceIndex % saved.count + 1) / \(saved.count)").font(.caption.monospaced()).foregroundStyle(Kiku.green)
+                Text("\(practiceIndex % saved.count + 1) / \(saved.count)").font(.caption.monospaced()).foregroundStyle(KotoBar.green)
                 VStack(spacing: 22) {
                     Text(phrase).font(.system(size: 36, design: .serif)).multilineTextAlignment(.center)
                     if revealed {
                         if loading { ProgressView() }
-                        else { ForEach(Array(words.enumerated()), id: \.offset) { _, word in Text(word.dropFirst().filter { !$0.isEmpty }.joined(separator: " · ")).font(.body).multilineTextAlignment(.center).foregroundStyle(Kiku.green) } }
+                        else { ForEach(Array(words.enumerated()), id: \.offset) { _, word in Text(word.dropFirst().filter { !$0.isEmpty }.joined(separator: " · ")).font(.body).multilineTextAlignment(.center).foregroundStyle(KotoBar.green) } }
                     } else { Text("Say it aloud. What does it mean?").font(.caption).foregroundStyle(.secondary) }
                 }.padding(32).frame(maxWidth: .infinity, minHeight: 280).background(.white.opacity(0.7), in: RoundedRectangle(cornerRadius: 24))
                 HStack {
@@ -238,7 +238,7 @@ struct ContentView: View {
         }
     }
     private func empty(_ icon: String, _ title: String, _ subtitle: String) -> some View {
-        VStack(spacing: 18) { Image(systemName: icon).font(.system(size: 44, weight: .ultraLight)).foregroundStyle(Kiku.green); Text(title).font(.system(size: 23, design: .serif)); Text(subtitle).font(.caption).foregroundStyle(.secondary); Button("Explore a phrase") { navigate("Read") }.buttonStyle(.borderedProminent) }.multilineTextAlignment(.center).padding(30).frame(maxWidth: .infinity, minHeight: 280).background(.white.opacity(0.6), in: RoundedRectangle(cornerRadius: 24))
+        VStack(spacing: 18) { Image(systemName: icon).font(.system(size: 44, weight: .ultraLight)).foregroundStyle(KotoBar.green); Text(title).font(.system(size: 23, design: .serif)); Text(subtitle).font(.caption).foregroundStyle(.secondary); Button("Explore a phrase") { navigate("Read") }.buttonStyle(.borderedProminent) }.multilineTextAlignment(.center).padding(30).frame(maxWidth: .infinity, minHeight: 280).background(.white.opacity(0.6), in: RoundedRectangle(cornerRadius: 24))
     }
     private func analyze() { analyzePhrase(text) }
     private func analyzePhrase(_ phrase: String) {
@@ -270,6 +270,6 @@ struct ContentView: View {
         updateSaved([value] + saved)
     }
     private func updateSaved(_ phrases: [String]) { if let data = try? JSONEncoder().encode(phrases), let value = String(data: data, encoding: .utf8) { savedJSON = value }; practiceIndex = 0 }
-    private var credits: String { guard let url = Bundle.main.url(forResource: "credits", withExtension: "txt") else { return "Kiku · Native Japanese companion" }; return (try? String(contentsOf: url, encoding: .utf8)) ?? "Kiku" }
+    private var credits: String { guard let url = Bundle.main.url(forResource: "credits", withExtension: "txt") else { return "KotoBar · Native Japanese companion" }; return (try? String(contentsOf: url, encoding: .utf8)) ?? "KotoBar" }
 }
 

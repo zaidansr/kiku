@@ -17,7 +17,7 @@ impl TempDir {
         let pid = std::process::id();
         for _ in 0..10_000 {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = base.join(format!("kiku-cuda-cache-{label}-{pid}-{id}"));
+            let path = base.join(format!("kotobar-cuda-cache-{label}-{pid}-{id}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
@@ -50,7 +50,7 @@ fn cuda_cache_skipped_on_cpu_install() {
         None
     );
     assert!(!app.join("kernel-cache").exists());
-    assert!(!local.join("Kiku").exists());
+    assert!(!local.join("KotoBar").exists());
 
     // A directory named ggml-cuda.dll is not a DLL file.
     fs::create_dir_all(app.join("ggml-cuda.dll")).unwrap();
@@ -59,7 +59,7 @@ fn cuda_cache_skipped_on_cpu_install() {
         None
     );
     assert!(!app.join("kernel-cache").exists());
-    assert!(!local.join("Kiku").exists());
+    assert!(!local.join("KotoBar").exists());
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn cuda_cache_uses_localappdata_and_preserves_existing_data() {
     fs::create_dir_all(&local).unwrap();
     fs::write(app.join("ggml-cuda.dll"), b"").unwrap();
 
-    let expected = local.join("Kiku").join("kernel-cache");
+    let expected = local.join("KotoBar").join("kernel-cache");
     assert_eq!(
         prepare_cuda_cache(&app, None, None, Some(local.as_os_str())),
         Some(expected.clone())
@@ -111,20 +111,20 @@ fn cuda_cache_respects_explicit_config() {
     );
     assert!(!custom.exists());
     assert!(!app.join("kernel-cache").exists());
-    assert!(!local.join("Kiku").exists());
+    assert!(!local.join("KotoBar").exists());
 
     assert_eq!(
         prepare_cuda_cache(&app, None, Some(OsStr::new("1")), Some(local.as_os_str())),
         None
     );
     assert!(!app.join("kernel-cache").exists());
-    assert!(!local.join("Kiku").exists());
+    assert!(!local.join("KotoBar").exists());
 
     assert_eq!(
         prepare_cuda_cache(&app, None, Some(OsStr::new("0")), Some(local.as_os_str())),
-        Some(local.join("Kiku").join("kernel-cache"))
+        Some(local.join("KotoBar").join("kernel-cache"))
     );
-    assert!(local.join("Kiku").join("kernel-cache").is_dir());
+    assert!(local.join("KotoBar").join("kernel-cache").is_dir());
     assert!(!app.join("kernel-cache").exists());
 }
 
@@ -156,12 +156,12 @@ fn cuda_cache_falls_back_when_localappdata_unavailable() {
 
     let local_with_file = root.path().join("local-blocked");
     fs::create_dir_all(&local_with_file).unwrap();
-    let blocking_kiku = local_with_file.join("Kiku");
-    fs::write(&blocking_kiku, b"keep-file").unwrap();
+    let blocking_kotobar = local_with_file.join("KotoBar");
+    fs::write(&blocking_kotobar, b"keep-file").unwrap();
     assert_eq!(
         prepare_cuda_cache(&app, None, None, Some(local_with_file.as_os_str())),
         None
     );
-    assert_eq!(fs::read(&blocking_kiku).unwrap(), b"keep-file");
+    assert_eq!(fs::read(&blocking_kotobar).unwrap(), b"keep-file");
     assert!(!app.join("kernel-cache").exists());
 }

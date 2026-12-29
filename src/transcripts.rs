@@ -86,7 +86,7 @@ fn elapsed(ms: u64) -> String {
     )
 }
 fn serialize(title: &str, entries: &[Entry]) -> String {
-    let mut out=format!("Kiku transcript\nSession\t{}\nSaved locally on this PC. Captions may contain recognition or translation errors.\n",title);
+    let mut out=format!("KotoBar transcript\nSession\t{}\nSaved locally on this PC. Captions may contain recognition or translation errors.\n",title);
     for e in entries {
         append_entry(&mut out, e);
     }
@@ -122,8 +122,8 @@ fn parse_records(bytes: &[u8]) -> Result<(String, Vec<(Row, [String; 3])>)> {
         .context("Missing transcript header")?;
     let text = std::str::from_utf8(&bytes[..=end])?;
     ensure!(
-        text.starts_with("Kiku transcript\n"),
-        "This file is not a Kiku transcript"
+        text.starts_with("KotoBar transcript\n") || text.starts_with("Kiku transcript\n"),
+        "This file is not a KotoBar transcript"
     );
     let mut title = String::new();
     let mut records: Vec<(Row, [String; 3])> = vec![];
@@ -192,7 +192,7 @@ fn study_lock(root: &Path) -> Result<fs::File> {
                 std::thread::sleep(std::time::Duration::from_millis(3))
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                anyhow::bail!("Another Kiku window is saving. Try again.")
+                anyhow::bail!("Another KotoBar window is saving. Try again.")
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
@@ -202,7 +202,7 @@ fn study_lock(root: &Path) -> Result<fs::File> {
 fn atomic_write(path: &Path, text: &str) -> Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temp = path.with_file_name(format!(
-        ".kiku-{}-{}-{}.tmp",
+        ".kotobar-{}-{}-{}.tmp",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -305,7 +305,7 @@ impl Recorder {
         let (tx, rx) = std::sync::mpsc::channel();
         let target = path.clone();
         let thread = std::thread::Builder::new()
-            .name("Kiku transcript".into())
+            .name("KotoBar transcript".into())
             .spawn(move || write_session(target, title, rx))
             .inspect_err(|_| {
                 let _ = fs::remove_file(path);
@@ -664,7 +664,7 @@ fn phrase_cards(bytes: &[u8]) -> Result<String> {
 unsafe fn choose_export(hwnd: HWND) -> Result<Option<PathBuf>> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let mut name = wide(&format!("Kiku cards {}.tsv", local_name()));
+    let mut name = wide(&format!("KotoBar cards {}.tsv", local_name()));
     name.resize(32768, 0);
     let filter = wide("Tab-separated flashcards (*.tsv)\0*.tsv\0");
     let ext = wide("tsv");
@@ -910,8 +910,8 @@ pub struct Library {
 impl Library {
     pub unsafe fn new() -> Result<Self> {
         let hwnd = paint::create_window(
-            "KikuTranscriptLibrary",
-            "Kiku transcripts",
+            "KotoBarTranscriptLibrary",
+            "KotoBar transcripts",
             WS_EX_LAYERED | WS_EX_APPWINDOW,
             W,
             H,
@@ -1241,7 +1241,7 @@ impl Library {
         let c = Canvas::paper(W, H);
         c.background(PAPER);
         c.left("‹ Home", 25., 31., 15., INK, true);
-        c.left("Kiku", 115., 31., 20., INK, true);
+        c.left("KotoBar", 115., 31., 20., INK, true);
         if self.selected_session().is_some_and(|s| !s.rows.is_empty()) {
             button(&c, "Export flashcards", 389., 12., 187., 38., 0xffe4efea, TEAL);
         }

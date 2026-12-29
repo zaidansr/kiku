@@ -230,7 +230,7 @@ where
                 return Ok(None);
             }
             return Err(anyhow::anyhow!(
-                "Could not reload the speech model on CPU. Press Listen to try again, or restart Kiku."
+                "Could not reload the speech model on CPU. Press Listen to try again, or restart KotoBar."
             ));
         };
         *handle = Some(cpu);
@@ -257,7 +257,7 @@ where
                     return Ok(None);
                 }
                 return Err(anyhow::anyhow!(
-                    "{err}. Could not reload the speech model on CPU. Press Listen to try again, or restart Kiku."
+                    "{err}. Could not reload the speech model on CPU. Press Listen to try again, or restart KotoBar."
                 ));
             };
             *handle = Some(cpu);
@@ -445,8 +445,8 @@ impl Model {
             };
             let path = CString::new(model.to_string_lossy().as_bytes())?;
             let available = std::thread::available_parallelism().map_or(4, usize::from);
-            let threads_env = std::env::var("KIKU_WHISPER_THREADS").ok();
-            let cpu_only_env = std::env::var("KIKU_WHISPER_CPU").ok();
+            let threads_env = std::env::var("KOTOBAR_WHISPER_THREADS").ok();
+            let cpu_only_env = std::env::var("KOTOBAR_WHISPER_CPU").ok();
             let config = resolve_hardware_config(
                 available,
                 threads_env.as_deref(),

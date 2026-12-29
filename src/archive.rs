@@ -27,7 +27,7 @@ fn folder() -> Result<PathBuf> {
 fn save(root: &Path, row: &Row, x: &[f32]) -> Result<PathBuf> {
     fs::create_dir_all(root)?;
     let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let path = root.join(format!("{id}.kiku"));
+    let path = root.join(format!("{id}.kotobar"));
     let mut bytes = serde_json::to_vec(row)?;
     bytes.push(b'\n');
     for s in x {
@@ -90,7 +90,7 @@ impl Archive {
         let mut a = Self::default();
         for entry in fs::read_dir(root)? {
             let p = entry?.path();
-            if p.extension().and_then(|v| v.to_str()) == Some("kiku") {
+            if p.extension().and_then(|v| v.to_str()) == Some("kotobar") || p.extension().and_then(|v| v.to_str()) == Some("kiku") {
                 if let Ok((row, _)) = read(&p, false) {
                     a.clips.push((p, row))
                 }
@@ -158,7 +158,7 @@ impl Drop for Archive {
 #[test]
 fn clip_round_trip() {
     let root = std::env::temp_dir().join(format!(
-        "kiku-test-{}-{}",
+        "kotobar-test-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -233,7 +233,7 @@ fn recover(
             }
         }
     }
-    anyhow::bail!("Kiku couldn't start audio on the Windows output device. Check that your speakers or headphones are connected, then press Listen again.\n\nDefault format: {}\nPCM conversion: {}",errors[0],errors[2])
+    anyhow::bail!("KotoBar couldn't start audio on the Windows output device. Check that your speakers or headphones are connected, then press Listen again.\n\nDefault format: {}\nPCM conversion: {}",errors[0],errors[2])
 }
 
 pub fn capture(id: usize, active: Arc<AtomicUsize>, mut emit: impl FnMut(&[f32])) -> Result<()> {

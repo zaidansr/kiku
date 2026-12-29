@@ -643,7 +643,7 @@ impl Study {
         let c = Canvas::paper(W, H);
         c.background(BG);
         c.brand(24., 18., 34., 0.);
-        c.left("Kiku", 69., 35., 24., INK, true);
+        c.left("KotoBar", 69., 35., 24., INK, true);
         c.left(
             &format!("Quick tour   /   {} of 3", page + 1),
             143.,
@@ -674,7 +674,7 @@ impl Study {
             1 => (
                 "Follow one color",
                 "Match a word to its hiragana, pronunciation and meaning.",
-                "Drag the Kiku logo to move captions. Use − and + to resize.",
+                "Drag the KotoBar logo to move captions. Use − and + to resize.",
             ),
             _ => (
                 "Save a transcript",
@@ -790,7 +790,7 @@ impl Study {
             c.text("Tab to move   ·   Enter to select", 237., 35., 12., DIM, true, false);
         }
         c.brand(24., 18., 34., 0.);
-        c.left("Kiku", 69., 35., 25., INK, true);
+        c.left("KotoBar", 69., 35., 25., INK, true);
         hover_rect(&c, 352., 18., 105., 34., 10., BUTTON, 0xffdce8e2);
         c.icon(paint::Icon::Guide, 370., 35., 17., GREEN);
         c.text("Quick tour", 416., 35., 13., INK, true, false);
@@ -1084,15 +1084,15 @@ impl Study {
 
     pub unsafe fn new() -> anyhow::Result<Self> {
         let hwnd = crate::paint::create_window(
-            "KikuStudyWindow",
-            "Kiku",
+            "KotoBarStudyWindow",
+            "KotoBar",
             WS_EX_LAYERED | WS_EX_APPWINDOW,
             W,
             H,
             Some(handler),
             true,
         );
-        anyhow::ensure!(!hwnd.is_null(), "Could not open Kiku Study");
+        anyhow::ensure!(!hwnd.is_null(), "Could not open KotoBar Study");
         Ok(Self {
             hwnd,
             archive: crate::archive::Archive::open().unwrap_or_default(),
@@ -1348,7 +1348,7 @@ impl Study {
             if MessageBoxW(
                 self.hwnd,
                 wide("Remove this phrase from Bookmarks?").as_ptr(),
-                wide("Kiku").as_ptr(),
+                wide("KotoBar").as_ptr(),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
             ) == IDYES
             {
@@ -1403,7 +1403,7 @@ impl Study {
                 && MessageBoxW(
                     self.hwnd,
                     wide("Delete this saved recording and its caption from this PC?").as_ptr(),
-                    wide("Kiku revision").as_ptr(),
+                    wide("KotoBar revision").as_ptr(),
                     MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
                 ) == IDYES
             {

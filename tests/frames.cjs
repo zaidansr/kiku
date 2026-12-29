@@ -24,13 +24,13 @@ function pixels(data){
      const t=performance.now();
      document.body.append(player);
      await Promise.resolve();
-     const text=Array.from(document.querySelectorAll('#kiku-readings b'),n=>n.textContent).join('');
+     const text=Array.from(document.querySelectorAll('#kotobar-readings b'),n=>n.textContent).join('');
      document.body.getBoundingClientRect();
      return {text,first:performance.now()-t};
    });
    console.log(first);
  }else await page.goto("https://www.netflix.com/watch/fixture");
- await page.waitForSelector('#kiku-readings span',{timeout:16000});
+ await page.waitForSelector('#kotobar-readings span',{timeout:16000});
  await page.evaluate(cues=>{
   window.setCue=(i,replace=false)=>{
    const node=document.querySelector('.player-timedtext-text-container');
@@ -67,8 +67,8 @@ function pixels(data){
    for(let i=0;i<rows.length;i++){
      await new Promise(requestAnimationFrame);
      const t=performance.now();dialogueCue(i);await Promise.resolve();
-     const pane=document.querySelector('#kiku-readings');
-     if(pane.querySelector('.kiku-sentence')?.textContent!==rows[i][1])throw Error('Late or incorrect English '+rows[i][0]);
+     const pane=document.querySelector('#kotobar-readings');
+     if(pane.querySelector('.kotobar-sentence')?.textContent!==rows[i][1])throw Error('Late or incorrect English '+rows[i][0]);
      if(Array.from(pane.querySelectorAll('b'),n=>n.textContent).join('')!==rows[i][0].replaceAll(' ',''))throw Error('Wrong Japanese '+i);
      pane.getBoundingClientRect();delays.push(performance.now()-t);
      await new Promise(r=>setTimeout(r,100));
@@ -96,11 +96,11 @@ function pixels(data){
  const reference={};
  for(let i=0;i<cues.length;i++){
    await page.evaluate(i=>setCue(i),i);
-   const text=await page.evaluate(()=>Array.from(document.querySelectorAll('#kiku-readings b'),n=>n.textContent).join(''));
+   const text=await page.evaluate(()=>Array.from(document.querySelectorAll('#kotobar-readings b'),n=>n.textContent).join(''));
    if(text!==cues[i])throw Error('wrong caption '+i);
    // Establish references with completed translations. The subsequent
    // compositor test covers repeat playback with in-memory translations.
-   if(cues[i])await page.waitForSelector('.kiku-sentence span',{timeout:15000});
+   if(cues[i])await page.waitForSelector('.kotobar-sentence span',{timeout:15000});
    const frame=pixels(await page.screenshot());reference[frame.label]=frame.hash;
  }
  if(new Set(Object.values(reference)).size!==10)throw Error('indistinct references');
@@ -127,15 +127,15 @@ function pixels(data){
    const tick=()=>new Promise(requestAnimationFrame);
    setCue(0);await tick();
    const root=document.querySelector('.player-timedtext');
-   const visible=()=>!!document.querySelector('#kiku-readings');
+   const visible=()=>!!document.querySelector('#kotobar-readings');
    root.style.display='none';await tick();tests.hidden=!visible();
    root.style.display='';await tick();tests.restored=visible();
    root.firstChild.style.visibility='hidden';await tick();tests.invisible=!visible();
    root.firstChild.style.visibility='';await tick();tests.unhidden=visible();
    root.firstChild.innerHTML='<ruby>日本<rt>にほん</rt></ruby>語';await tick();
-   tests.ruby=Array.from(document.querySelectorAll('#kiku-readings b'),x=>x.textContent).join('')==='日本語';
+   tests.ruby=Array.from(document.querySelectorAll('#kotobar-readings b'),x=>x.textContent).join('')==='日本語';
    root.firstChild.textContent='（先生）日本語';await tick();
-   const pane=document.querySelector('#kiku-readings');
+   const pane=document.querySelector('#kotobar-readings');
    tests.speaker=pane.dataset.label==='（先生）' && pane.querySelector('b').textContent==='日本語';
    const control=document.createElement('div');control.dataset.uia='controls-standard';
    const y=pane.getBoundingClientRect().bottom;document.body.append(control);await tick();

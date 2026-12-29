@@ -1,5 +1,5 @@
 [package]
-name="kiku_translate"
+name="kotobar_translate"
 edition="2021"
 version="1.0.0"
 [dependencies]

@@ -874,7 +874,8 @@ mod simulated_pipeline_tests {
                     saw_final_en = true;
                 }
                 Ok(_) => {}
-                Err(_) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         assert!(!saw_preview, "preview must be suppressed after set_confirmed_only(true)");

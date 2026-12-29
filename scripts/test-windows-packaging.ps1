@@ -1,20 +1,20 @@
 <#
 .SYNOPSIS
-Automated verification suite for Kiku Windows x64 offline CPU-first packaging,
-validation, Start Kiku.cmd launch safety, optional GPU support, and build.cmd CLI.
+Automated verification suite for KotoBar Windows x64 offline CPU-first packaging,
+validation, Start KotoBar.cmd launch safety, optional GPU support, and build.cmd CLI.
 
 .DESCRIPTION
 Runs inside a unique verified child directory created under WorkRoot (default:
-C:\Kiku\work\phase1-setup) without deleting or modifying caller files in WorkRoot,
+C:\KotoBar\work\phase1-setup) without deleting or modifying caller files in WorkRoot,
 without modifying the original demo bundle, without installing anything, without
 launching the GUI or capturing audio, and without touching %LOCALAPPDATA%\Kiku.
 #>
 [CmdletBinding()]
 param(
-    [string]$DemoBundle = 'C:\Kiku\work\demo-unpacked\Kiku-Windows-x64-beta',
-    [string]$WorkRoot = 'C:\Kiku\work\phase1-setup',
-    [string]$CpuRuntime = 'C:\Kiku\work\windows-runtime\cpu\Release',
-    [string]$GpuRuntime = 'C:\Kiku\work\gpu\Release',
+    [string]$DemoBundle = 'C:\KotoBar\work\demo-unpacked\KotoBar-Windows-x64-beta',
+    [string]$WorkRoot = 'C:\KotoBar\work\phase1-setup',
+    [string]$CpuRuntime = 'C:\KotoBar\work\windows-runtime\cpu\Release',
+    [string]$GpuRuntime = 'C:\KotoBar\work\gpu\Release',
     [string]$VisualCppRedist = '',
     [switch]$KeepArtifacts
 )
@@ -144,25 +144,25 @@ if (Test-Path -LiteralPath $WorkRoot -PathType Leaf) {
 [System.IO.Directory]::CreateDirectory($WorkRoot) | Out-Null
 $workRootFull = (Get-Item -LiteralPath $WorkRoot).FullName
 
-$runId = 'kiku-pkg-test-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$runId = 'kotobar-pkg-test-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $runRoot = Join-Path $workRootFull $runId
 if (Test-Path -LiteralPath $runRoot) {
     throw "Refusing to reuse existing run directory: $runRoot"
 }
 [System.IO.Directory]::CreateDirectory($runRoot) | Out-Null
 $runRootFull = (Get-Item -LiteralPath $runRoot).FullName
-$runSentinel = Join-Path $runRootFull '.kiku-test-run-sentinel'
-$sentinelToken = "kiku-test-run:${runId}:${PID}"
+$runSentinel = Join-Path $runRootFull '.kotobar-test-run-sentinel'
+$sentinelToken = "kotobar-test-run:${runId}:${PID}"
 [System.IO.File]::WriteAllText($runSentinel, $sentinelToken, [System.Text.Encoding]::ASCII)
 
 # Snapshot demo bundle metadata before tests to prove originals are never modified
 $demoSnapshotBefore = (Get-ChildItem -LiteralPath $DemoBundle -File -Recurse | Sort-Object FullName |
     ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
 
-$legacyOut = Join-Path $runRootFull 'Kiku (Legacy Test) & Spaces\Kiku-Windows-x64-beta'
-$localParent = Join-Path $runRootFull 'Kiku Local Build (Spaces) & Test'
-$localOut = Join-Path $localParent 'Kiku-Windows-x64-beta'
-$localZip = Join-Path $localParent 'Kiku-Windows-x64-beta.zip'
+$legacyOut = Join-Path $runRootFull 'KotoBar (Legacy Test) & Spaces\KotoBar-Windows-x64-beta'
+$localParent = Join-Path $runRootFull 'KotoBar Local Build (Spaces) & Test'
+$localOut = Join-Path $localParent 'KotoBar-Windows-x64-beta'
+$localZip = Join-Path $localParent 'KotoBar-Windows-x64-beta.zip'
 
 # Test 1: Legacy 4-argument positional CLI (explicit PreparedApp, CpuRuntime, VisualCppRedist, Destination) into path with spaces/parens/&
 Run-Test 'Legacy positional 4-arg CLI packaging into path with spaces, parens, and ampersand' {
@@ -268,8 +268,8 @@ Run-Test 'Preflight refuses existing Destination/ZIP/SHA256SUMS, rejects -Force,
 
 # Test 3: Easy local packaging (-UseLocalBuild) via relative paths against PowerShell $PWD + ZIP + SHA256 + offline translator
 Run-Test 'Local build packaging (-UseLocalBuild) with relative PowerShell $PWD paths + ZIP + SHA256 + translator' {
-    $repoApp = Join-Path $RepoRoot 'target\release\kiku.exe'
-    $repoTr = Join-Path $RepoRoot 'translator\target\release\kiku_translate.exe'
+    $repoApp = Join-Path $RepoRoot 'target\release\kotobar.exe'
+    $repoTr = Join-Path $RepoRoot 'translator\target\release\kotobar_translate.exe'
     Assert-True (Test-Path -LiteralPath $repoApp -PathType Leaf) "Missing local build $repoApp"
     Assert-True (Test-Path -LiteralPath $repoTr -PathType Leaf) "Missing local build $repoTr"
 
@@ -277,20 +277,20 @@ Run-Test 'Local build packaging (-UseLocalBuild) with relative PowerShell $PWD p
 
     # Invoke from a different process WorkingDirectory ($runRootFull), then Set-Location to $localParent
     # so PowerShell $PWD differs from .NET [Environment]::CurrentDirectory, and pass relative Destination/ZipPath
-    $psCmd = "& { Set-Location -LiteralPath '$($localParent.Replace("'", "''"))'; & '$($PackageScript.Replace("'", "''"))' -PreparedApp '$($DemoBundle.Replace("'", "''"))' -UseLocalBuild -Destination '.\Kiku-Windows-x64-beta' -ZipPath '.\Kiku-Windows-x64-beta.zip' }"
+    $psCmd = "& { Set-Location -LiteralPath '$($localParent.Replace("'", "''"))'; & '$($PackageScript.Replace("'", "''"))' -PreparedApp '$($DemoBundle.Replace("'", "''"))' -UseLocalBuild -Destination '.\KotoBar-Windows-x64-beta' -ZipPath '.\KotoBar-Windows-x64-beta.zip' }"
     $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psCmd))
     $r = Invoke-Process -FileName 'powershell.exe' -Arguments "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" -WorkingDirectory $runRootFull
     Assert-True ($r.ExitCode -eq 0) "Local build packaging failed: $($r.Combined)"
     Assert-True (Test-Path -LiteralPath $localOut -PathType Container) "Relative Destination did not resolve against PowerShell `$PWD: $localOut"
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $runRootFull 'Kiku-Windows-x64-beta'))) 'Relative Destination wrongly resolved against .NET CurrentDirectory instead of PowerShell $PWD'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $runRootFull 'KotoBar-Windows-x64-beta'))) 'Relative Destination wrongly resolved against .NET CurrentDirectory instead of PowerShell $PWD'
 
     $hSrcApp = (Get-FileHash -LiteralPath $repoApp -Algorithm SHA256).Hash
-    $hDstApp = (Get-FileHash -LiteralPath (Join-Path $localOut 'app\kiku.exe') -Algorithm SHA256).Hash
-    Assert-True ($hSrcApp -eq $hDstApp) 'Packaged app\kiku.exe does not match target\release\kiku.exe'
+    $hDstApp = (Get-FileHash -LiteralPath (Join-Path $localOut 'app\kotobar.exe') -Algorithm SHA256).Hash
+    Assert-True ($hSrcApp -eq $hDstApp) 'Packaged app\kotobar.exe does not match target\release\kotobar.exe'
 
     $hSrcTr = (Get-FileHash -LiteralPath $repoTr -Algorithm SHA256).Hash
-    $hDstTr = (Get-FileHash -LiteralPath (Join-Path $localOut 'translator\kiku_pool.exe') -Algorithm SHA256).Hash
-    Assert-True ($hSrcTr -eq $hDstTr) 'Packaged translator\kiku_pool.exe does not match translator\target\release\kiku_translate.exe'
+    $hDstTr = (Get-FileHash -LiteralPath (Join-Path $localOut 'translator\kotobar_pool.exe') -Algorithm SHA256).Hash
+    Assert-True ($hSrcTr -eq $hDstTr) 'Packaged translator\kotobar_pool.exe does not match translator\target\release\kotobar_translate.exe'
 
     Assert-True (Test-Path -LiteralPath $localZip -PathType Leaf) 'ZIP file was not created'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -300,7 +300,7 @@ Run-Test 'Local build packaging (-UseLocalBuild) with relative PowerShell $PWD p
         $names = @($z.Entries | ForEach-Object { $_.FullName })
         Assert-True (($names | Select-Object -Unique).Count -eq 51) 'Duplicate entries found in ZIP'
         foreach ($n in $names) {
-            Assert-True ($n.StartsWith('Kiku-Windows-x64-beta/')) "Unexpected ZIP entry prefix: $n"
+            Assert-True ($n.StartsWith('KotoBar-Windows-x64-beta/')) "Unexpected ZIP entry prefix: $n"
         }
     } finally {
         $z.Dispose()
@@ -310,27 +310,27 @@ Run-Test 'Local build packaging (-UseLocalBuild) with relative PowerShell $PWD p
     Assert-True (Test-Path -LiteralPath $sumPath -PathType Leaf) 'SHA256SUMS.txt was not created'
     $expectedHash = (Get-FileHash -LiteralPath $localZip -Algorithm SHA256).Hash.ToLowerInvariant()
     $sumContent = (Get-Content -LiteralPath $sumPath -Raw).Trim()
-    Assert-True ($sumContent -eq "$expectedHash  Kiku-Windows-x64-beta.zip") "SHA256SUMS mismatch: $sumContent"
+    Assert-True ($sumContent -eq "$expectedHash  KotoBar-Windows-x64-beta.zip") "SHA256SUMS mismatch: $sumContent"
 
     # Run offline translator self-test directly from the spaced/ampersand path (no audio, no GUI)
-    $trExe = Join-Path $localOut 'translator\kiku_pool.exe'
+    $trExe = Join-Path $localOut 'translator\kotobar_pool.exe'
     $trRes = Invoke-Process -FileName $trExe -Arguments '--test'
     Assert-True ($trRes.ExitCode -eq 0) "Offline translator --test failed in spaced path: $($trRes.Combined)"
     Assert-True ($trRes.StdOut -match 'init ') "Unexpected translator --test output: $($trRes.StdOut)"
 }
 
-# Test 4: Start Kiku.cmd preflight, missing asset error, unextracted ZIP hint, wrong arch, and stub launch with spaces/parens/&
-Run-Test 'Start Kiku.cmd preflight, actionable errors, and non-admin spaced-path launch' {
-    $launcher = Join-Path $localOut 'Start Kiku.cmd'
+# Test 4: Start KotoBar.cmd preflight, missing asset error, unextracted ZIP hint, wrong arch, and stub launch with spaces/parens/&
+Run-Test 'Start KotoBar.cmd preflight, actionable errors, and non-admin spaced-path launch' {
+    $launcher = Join-Path $localOut 'Start KotoBar.cmd'
 
     # 4a. --preflight succeeds in spaced/paren/ampersand path
-    $okRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $launcher + '" --preflight"') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
-    Assert-True ($okRes.ExitCode -eq 0) "Start Kiku.cmd --preflight failed: $($okRes.Combined)"
-    Assert-True ($okRes.StdOut -match 'Kiku preflight OK') "Unexpected preflight output: $($okRes.StdOut)"
+    $okRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $launcher + '" --preflight"') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
+    Assert-True ($okRes.ExitCode -eq 0) "Start KotoBar.cmd --preflight failed: $($okRes.Combined)"
+    Assert-True ($okRes.StdOut -match 'KotoBar preflight OK') "Unexpected preflight output: $($okRes.StdOut)"
 
     # 4b. Wrong architecture rejected with clear message
     $armRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $launcher + '" --check"') -EnvOverrides @{
-        KIKU_NO_PAUSE          = '1'
+        KOTOBAR_NO_PAUSE          = '1'
         PROCESSOR_ARCHITECTURE = 'ARM64'
         PROCESSOR_ARCHITEW6432 = ''
     }
@@ -338,46 +338,46 @@ Run-Test 'Start Kiku.cmd preflight, actionable errors, and non-admin spaced-path
     Assert-True ($armRes.Combined -match 'Intel or AMD') "Expected x64 requirement message, got: $($armRes.Combined)"
 
     # 4c. Simulated unextracted ZIP temp folder triggers Extract All guidance
-    $zipSimDir = Join-Path $runRootFull 'FakeTemp\Temp\Temp1_Kiku-Windows-x64-beta.zip'
+    $zipSimDir = Join-Path $runRootFull 'FakeTemp\Temp\Temp1_KotoBar-Windows-x64-beta.zip'
     [System.IO.Directory]::CreateDirectory($zipSimDir) | Out-Null
-    $zipSimLauncher = Join-Path $zipSimDir 'Start Kiku.cmd'
+    $zipSimLauncher = Join-Path $zipSimDir 'Start KotoBar.cmd'
     Copy-Item -LiteralPath $launcher -Destination $zipSimLauncher
-    $zipRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $zipSimLauncher + '" --check"') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
+    $zipRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $zipSimLauncher + '" --check"') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
     Assert-True ($zipRes.ExitCode -ne 0) 'Expected failure when launched from simulated unextracted ZIP'
     Assert-True ($zipRes.Combined -match 'Extract All') "Expected Extract All guidance, got: $($zipRes.Combined)"
-    Assert-True ($zipRes.Combined -match 'app\\kiku\.exe') "Expected missing file listing, got: $($zipRes.Combined)"
+    Assert-True ($zipRes.Combined -match 'app\\kotobar\.exe') "Expected missing file listing, got: $($zipRes.Combined)"
 
     # 4d. Stub launch: missing optional files allow degraded normal launch while --check stays strict; missing core fails both
     $stubDir = Join-Path $runRootFull 'Stub Launch (Beta) & Spaces'
     [System.IO.Directory]::CreateDirectory((Join-Path $stubDir 'app')) | Out-Null
     [System.IO.Directory]::CreateDirectory((Join-Path $stubDir 'translator\model')) | Out-Null
-    Copy-Item -LiteralPath $launcher -Destination (Join-Path $stubDir 'Start Kiku.cmd')
+    Copy-Item -LiteralPath $launcher -Destination (Join-Path $stubDir 'Start KotoBar.cmd')
     foreach ($rel in @(
         'app\sys.dic', 'app\matrix.bin',
         'app\whisper.dll', 'app\ggml.dll', 'app\ggml-base.dll', 'app\ggml-cpu.dll',
         'app\vcruntime140.dll', 'app\msvcp140.dll', 'app\vcomp140.dll',
-        'translator\kiku_pool.exe', 'translator\onnxruntime-1.20.1.dll',
+        'translator\kotobar_pool.exe', 'translator\onnxruntime-1.20.1.dll',
         'translator\model\config.json', 'translator\model\encoder_model_quantized.onnx',
         'translator\model\start.onnx', 'translator\model\head.bin',
         'translator\model\source.spm', 'translator\model\vocab.json'
     )) {
         [System.IO.File]::WriteAllText((Join-Path $stubDir $rel), 'stub')
     }
-    # Copy cmd.exe as harmless stub app\kiku.exe (does not open GUI or capture audio)
-    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination (Join-Path $stubDir 'app\kiku.exe')
+    # Copy cmd.exe as harmless stub app\kotobar.exe (does not open GUI or capture audio)
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination (Join-Path $stubDir 'app\kotobar.exe')
 
     # Optional files missing (ggml-small-q5_1.bin, silero.bin, translator\model\step.onnx):
     # --check MUST remain strict and report all missing optional files
-    $missRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start Kiku.cmd') + '" --check"') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
+    $missRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start KotoBar.cmd') + '" --check"') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
     Assert-True ($missRes.ExitCode -ne 0) 'Expected --check failure when optional speech/VAD/translator files are missing'
     Assert-True ($missRes.Combined -match 'app\\ggml-small-q5_1\.bin') "Expected missing speech model in --check output: $($missRes.Combined)"
     Assert-True ($missRes.Combined -match 'app\\silero\.bin') "Expected missing VAD model in --check output: $($missRes.Combined)"
     Assert-True ($missRes.Combined -match 'translator\\model\\step\.onnx') "Expected missing step.onnx in --check output: $($missRes.Combined)"
-    Assert-True ($missRes.Combined -match 'Keep Start Kiku\.cmd') "Expected actionable guidance: $($missRes.Combined)"
+    Assert-True ($missRes.Combined -match 'Keep Start KotoBar\.cmd') "Expected actionable guidance: $($missRes.Combined)"
 
     # Normal launch with missing optional speech/VAD/translation files MUST succeed in degraded mode
     $degradedMarker = Join-Path $stubDir 'degraded_ok.txt'
-    $degRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start Kiku.cmd') + '" /c "echo DEGRADED_OK > degraded_ok.txt""') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
+    $degRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start KotoBar.cmd') + '" /c "echo DEGRADED_OK > degraded_ok.txt""') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
     Assert-True ($degRes.ExitCode -eq 0) "Expected degraded normal launch to succeed: $($degRes.Combined)"
     Assert-True ($degRes.Combined -match 'degraded mode') "Expected degraded mode note in output: $($degRes.Combined)"
     $waited = 0
@@ -385,34 +385,34 @@ Run-Test 'Start Kiku.cmd preflight, actionable errors, and non-admin spaced-path
         Start-Sleep -Milliseconds 100
         $waited++
     }
-    Assert-True (Test-Path -LiteralPath $degradedMarker -PathType Leaf) 'Stub app\kiku.exe did not launch in degraded mode when optional files were missing'
+    Assert-True (Test-Path -LiteralPath $degradedMarker -PathType Leaf) 'Stub app\kotobar.exe did not launch in degraded mode when optional files were missing'
     Assert-True (((Get-Content -LiteralPath $degradedMarker -Raw).Trim()) -eq 'DEGRADED_OK') 'Unexpected degraded launch marker content'
 
     # Missing core required file (app\sys.dic) MUST block normal launch too
     Remove-Item -LiteralPath (Join-Path $stubDir 'app\sys.dic') -Force
     $blockedMarker = Join-Path $stubDir 'should_not_run.txt'
-    $coreFailRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start Kiku.cmd') + '" /c "echo BAD > should_not_run.txt""') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
+    $coreFailRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start KotoBar.cmd') + '" /c "echo BAD > should_not_run.txt""') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
     Assert-True ($coreFailRes.ExitCode -ne 0) 'Expected normal launch failure when core file app\sys.dic is missing'
     Assert-True ($coreFailRes.Combined -match 'app\\sys\.dic') "Expected missing app\sys.dic in output: $($coreFailRes.Combined)"
-    Assert-True (-not (Test-Path -LiteralPath $blockedMarker)) 'Stub app\kiku.exe must not run when core file is missing'
+    Assert-True (-not (Test-Path -LiteralPath $blockedMarker)) 'Stub app\kotobar.exe must not run when core file is missing'
 
-    # Restore core + optional files and test full Start Kiku.cmd --check + launch with CLI args
+    # Restore core + optional files and test full Start KotoBar.cmd --check + launch with CLI args
     [System.IO.File]::WriteAllText((Join-Path $stubDir 'app\sys.dic'), 'stub')
     [System.IO.File]::WriteAllText((Join-Path $stubDir 'app\ggml-small-q5_1.bin'), 'stub')
     [System.IO.File]::WriteAllText((Join-Path $stubDir 'app\silero.bin'), 'stub')
     [System.IO.File]::WriteAllText((Join-Path $stubDir 'translator\model\step.onnx'), 'stub')
-    $fullChk = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start Kiku.cmd') + '" --check"') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
+    $fullChk = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start KotoBar.cmd') + '" --check"') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
     Assert-True ($fullChk.ExitCode -eq 0) "Expected --check to pass after restoring all files: $($fullChk.Combined)"
 
     $markerFile = Join-Path $stubDir 'launch_ok.txt'
-    $launchRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start Kiku.cmd') + '" /c "echo LAUNCH_OK > launch_ok.txt""') -EnvOverrides @{ KIKU_NO_PAUSE = '1' }
-    Assert-True ($launchRes.ExitCode -eq 0) "Start Kiku.cmd launch failed: $($launchRes.Combined)"
+    $launchRes = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + (Join-Path $stubDir 'Start KotoBar.cmd') + '" /c "echo LAUNCH_OK > launch_ok.txt""') -EnvOverrides @{ KOTOBAR_NO_PAUSE = '1' }
+    Assert-True ($launchRes.ExitCode -eq 0) "Start KotoBar.cmd launch failed: $($launchRes.Combined)"
     $waited = 0
     while (-not (Test-Path -LiteralPath $markerFile) -and $waited -lt 40) {
         Start-Sleep -Milliseconds 100
         $waited++
     }
-    Assert-True (Test-Path -LiteralPath $markerFile -PathType Leaf) 'Stub app\kiku.exe did not execute from path with spaces, parens, and ampersand'
+    Assert-True (Test-Path -LiteralPath $markerFile -PathType Leaf) 'Stub app\kotobar.exe did not execute from path with spaces, parens, and ampersand'
     $markerText = (Get-Content -LiteralPath $markerFile -Raw).Trim()
     Assert-True ($markerText -eq 'LAUNCH_OK') "Unexpected launch marker content: '$markerText'"
 }
@@ -441,7 +441,7 @@ Run-Test 'Validator catches bad sys.dic size, missing notices, and forbidden fil
     [System.IO.Directory]::CreateDirectory((Join-Path $mutDir 'translator\model')) | Out-Null
     [System.IO.Directory]::CreateDirectory((Join-Path $mutDir 'licenses')) | Out-Null
     # Copy only small files + real DLLs/exes, and deliberately put truncated sys.dic + forbidden files
-    Copy-Item -LiteralPath (Join-Path $localOut 'Start Kiku.cmd') -Destination $mutDir
+    Copy-Item -LiteralPath (Join-Path $localOut 'Start KotoBar.cmd') -Destination $mutDir
     Copy-Item -LiteralPath (Join-Path $localOut 'READ ME FIRST.txt') -Destination $mutDir
     foreach ($f in Get-ChildItem -LiteralPath (Join-Path $localOut 'app') -File) {
         if ($f.Name -in @('sys.dic', 'matrix.bin', 'ggml-small-q5_1.bin')) {
@@ -481,7 +481,7 @@ Run-Test 'Optional GPU packaging (-GpuRuntime) preserves GPU support with CPU-fi
         Write-Host '  (skipped: GpuRuntime not present)'
         return
     }
-    $gpuOut = Join-Path $runRootFull 'Kiku Optional GPU\Kiku-Windows-x64-gpu'
+    $gpuOut = Join-Path $runRootFull 'KotoBar Optional GPU\KotoBar-Windows-x64-gpu'
     $r = Invoke-PsFile -ScriptPath $PackageScript -ArgsList @(
         '-PreparedApp', $DemoBundle,
         '-GpuRuntime', $GpuRuntime,
@@ -512,10 +512,10 @@ Run-Test 'build.cmd CLI flags, user data preservation, no Unblock advice, and or
     Assert-True ($bad.ExitCode -ne 0) 'build.cmd should reject unknown flags'
 
     # Verify generated launcher and READ ME FIRST.txt do not advise Unblock
-    $launcher = Join-Path $localOut 'Start Kiku.cmd'
+    $launcher = Join-Path $localOut 'Start KotoBar.cmd'
     $launcherText = Get-Content -LiteralPath $launcher -Raw
     $readmeText = Get-Content -LiteralPath (Join-Path $localOut 'READ ME FIRST.txt') -Raw
-    Assert-True ($launcherText -notmatch 'Unblock') 'Start Kiku.cmd must not advise unblocking the ZIP'
+    Assert-True ($launcherText -notmatch 'Unblock') 'Start KotoBar.cmd must not advise unblocking the ZIP'
     Assert-True ($readmeText -notmatch 'Unblock') 'READ ME FIRST.txt must not advise unblocking the ZIP'
 
     # Verify test harness isolated run root is a distinct child under WorkRoot
@@ -524,12 +524,12 @@ Run-Test 'build.cmd CLI flags, user data preservation, no Unblock advice, and or
 
     # Verify packaging/launcher never modifies %LOCALAPPDATA%\Kiku user data
     $fakeLocalAppData = Join-Path $runRootFull 'FakeLocalAppData'
-    $userDataDir = Join-Path $fakeLocalAppData 'Kiku\Transcripts'
+    $userDataDir = Join-Path $fakeLocalAppData 'KotoBar\Transcripts'
     [System.IO.Directory]::CreateDirectory($userDataDir) | Out-Null
     $userMarker = Join-Path $userDataDir 'sample.txt'
     [System.IO.File]::WriteAllText($userMarker, 'keep-my-notes')
     $chk = Invoke-Process -FileName 'cmd.exe' -Arguments ('/d /c ""' + $launcher + '" --check"') -EnvOverrides @{
-        KIKU_NO_PAUSE = '1'
+        KOTOBAR_NO_PAUSE = '1'
         LOCALAPPDATA  = $fakeLocalAppData
     }
     Assert-True ($chk.ExitCode -eq 0) "Launcher --check failed with custom LOCALAPPDATA: $($chk.Combined)"

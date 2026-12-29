@@ -6,7 +6,7 @@ android/app/src/main/assets/credits.txt
 apple/*-Info.plist
 apple/lib/
 apple/out/
-apple/Kiku.xcodeproj/
+apple/KotoBar.xcodeproj/
 apple/Assets.xcassets/
 apple/credits.txt
 *.apk
