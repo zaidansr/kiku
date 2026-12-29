@@ -1,11 +1,11 @@
 /* KotoBar's private app cache. Bump VERSION whenever the app shell changes. */
 'use strict';
-const VERSION = 'v4';
+const VERSION = 'v5';
 const PREFIX = 'kiku-reader-' + new URL(self.registration.scope).pathname + '-';
 const SHELL = PREFIX + 'shell-' + VERSION;
 // Dictionary filenames are immutable; keep their download across shell upgrades.
 const DICTIONARY = PREFIX + 'dictionary-v1';
-const SHELL_FILES = ['index.html', 'style.css', 'app.js', 'reader.js', 'capture.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'credits.txt'];
+const SHELL_FILES = ['index.html', 'style.css', 'app.js', 'pro.js', 'reader.js', 'capture.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'credits.txt'];
 const DICTIONARY_FILES = new Set(['dictionary/kotobar.wasm.gz', 'dictionary/readings.bin.gz', 'dictionary/matrix.bin.gz']);
 const absolute = name => new URL(name, self.registration.scope).href;
 const shellURLs = new Set(SHELL_FILES.map(absolute));

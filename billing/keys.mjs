@@ -1,0 +1,11 @@
+import {generateKeyPairSync} from 'node:crypto';
+import {writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+const mode=process.argv[2];
+if (!['test','live'].includes(mode)) throw Error('Specify test or live');
+const file=join(homedir(),'kotobar-'+mode+'.key');
+writeFileSync(file,privateKey.export({format:'der',type:'pkcs8'}).toString('base64'),{flag:'wx',mode:0o600});
+console.log('Private key saved outside the repository:',file);
+console.log('Public key:',publicKey.export({format:'jwk'}).x);

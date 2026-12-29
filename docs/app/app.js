@@ -323,10 +323,30 @@ $('export').onclick = async () => {
   } catch { notify('Connect to download the dictionary and try again.'); }
   finally { button.disabled = false; button.textContent='Export cards'; }
 };
+let pro = false, scheduled = false;
+async function activatePro(token) {
+  try {
+    if (!await validLicense(token)) return notify('Check your license key and try again.');
+    pro = true;
+    $('activation').hidden = true;
+    $('license').value = '';
+    $('reviewMode').hidden = false;
+    db.license = token;
+    persist();
+  } catch { notify('License verification requires a modern browser and a secure connection.'); }
+}
+$('activate').onclick = () => activatePro($('license').value.trim());
+if (db.license) activatePro(db.license);
+$('scheduled').onchange = () => practice();
 function practice() {
+  scheduled = pro && $('scheduled').checked;
   deck = (db.saved.length ? db.saved : examples).slice();
+  if (scheduled) deck = db.saved.filter(line => !line.due || line.due <= Date.now());
   total = deck.length;
   $('deck').textContent = db.saved.length ? 'Your saved phrases' : 'Example deck · Save phrases to build your own.';
+  if (scheduled) $('deck').textContent = !db.saved.length ? 'Star a phrase to start reviewing.' :
+    deck.length ? 'Due now. Choose Got it to increase the review interval.' :
+    'Next review: '+new Date(Math.min(...db.saved.map(line=>line.due))).toLocaleString();
   question();
 }
 function question() {
@@ -341,8 +361,8 @@ $('flip').onclick = () => {
   if (!deck.length) return practice();
   render($('card'),deck[0]); $('flip').hidden = true; $('ratings').hidden = false;
 };
-$('again').onclick = () => { deck.push(deck.shift()); question(); };
-$('got').onclick = () => { deck.shift(); question(); };
+$('again').onclick = () => { if (scheduled) { ratePhrase(deck[0],false); persist(); } deck.push(deck.shift()); question(); };
+$('got').onclick = () => { if (scheduled) { ratePhrase(deck[0],true); persist(); } deck.shift(); question(); };
 function navigate(id) {
   if (id !== 'read' && videoURL) player.pause();
   if (id!== 'listen' && active) capture.stop();

@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#faf9f4"><meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
 <link rel="stylesheet" href="style.css">
-<script defer src="reader.js"></script><script defer src="capture.js"></script><script defer src="app.js"></script>
+<script defer src="reader.js"></script><script defer src="capture.js"></script><script defer src="pro.js"></script><script defer src="app.js"></script>
 </head><body>
 <header><img src="icon-192.png" alt="" width="38" height="38">KotoBar<button id="help">How to use</button></header>
 <nav aria-label="Study modes"></nav>
@@ -37,7 +37,12 @@
 </section>
 <section id="library" hidden><h1>Library</h1><input type="search" id="search" placeholder="Search your library" aria-label="Search your library">
 <div class="row"><h2>Saved phrases</h2><button id="export">Export cards</button></div><div id="saved"></div><h2>Transcripts</h2><div id="sessions"></div></section>
-<section id="practice" hidden><div class="row"><h1>Practice</h1><span id="count" class="badge"></span></div><p id="deck"></p><div class="stage" id="card"></div><button class="primary wide" id="flip">Reveal answer</button><div id="ratings" class="row" hidden><button id="again">Study again</button><button class="primary" id="got">Got it</button></div></section>
+<section id="practice" hidden><div class="row"><h1>Practice</h1><span id="count" class="badge"></span></div><details id="activation"><summary>Activate Pro</summary>
+<p>Paste your founding member key to unlock spaced repetition on this device.</p>
+<input id="license" aria-label="Lifetime license key" autocomplete="off" spellcheck="false">
+<button id="activate">Activate Pro</button></details>
+<label hidden id="reviewMode"><input type="checkbox" id="scheduled"> Pro &middot; Review due phrases only</label>
+<p id="deck"></p><div class="stage" id="card"></div><button class="primary wide" id="flip">Reveal answer</button><div id="ratings" class="row" hidden><button id="again">Study again</button><button class="primary" id="got">Got it</button></div></section>
 </main>
 <dialog><button id="close">Close</button><h2>Using KotoBar</h2>
 <p><b>Mac</b> · Open KotoBar in Safari and choose File → Add to Dock, or use Chrome to share a browser tab with audio where supported.</p>
