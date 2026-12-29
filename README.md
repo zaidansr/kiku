@@ -87,7 +87,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download KotoBarSetup.exe](https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBarSetup.exe)
+[Download KotoBarSetup.exe](https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBarSetup.exe?download=1)
 
 1. Open **KotoBarSetup.exe** in Downloads.
 2. Choose **Next**, select a desktop shortcut if you want one, then click **Install**.
