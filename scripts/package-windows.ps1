@@ -743,13 +743,13 @@ $startCmdLines = @(
 # --- Generate READ ME FIRST.txt ---
 
 $runtimeLine = if ($isGpu) {
-    'This package includes optional NVIDIA GPU acceleration (requires a compatible NVIDIA GPU and driver; use the CPU package on other PCs).'
+    'This package includes optional NVIDIA GPU acceleration (requires Pro activation, a compatible NVIDIA GPU and driver; use the CPU package on other PCs).'
 } else {
     'This package uses the CPU. Caption speed varies and may lag behind speech.'
 }
 
 $readmeText = @"
-KOTOBAR BETA 7 - WINDOWS
+KOTOBAR BETA 8 - WINDOWS
 
 1. Right-click the downloaded ZIP and choose Extract All.
 2. Open the extracted folder and double-click Start KotoBar.cmd.

@@ -6,15 +6,23 @@ KotoBar adds a small floating caption window to your Windows desktop. It listens
 
 **KotoBar is in beta.** Captions, translations, and word colors can be wrong. Music, fast speech, names, and overlapping voices can confuse it. It is still being improved.
 
-## [Watch KotoBar in action · 38 seconds](https://zaidansr.github.io/kiku/#demo)
+## [Watch KotoBar in action · 24 seconds](https://zaidansr.github.io/kiku/#demo)
 
-[![Watch the KotoBar walkthrough showing color-coded Japanese captions over an anime scene](docs/kotobar-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
+[![Watch the KotoBar walkthrough showing Windows captions, Revision and transcript export](docs/kotobar-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
 
-This earlier demo starts at the toolbar. In the current version, select **Launch bar** first. See how to start listening, move the captions, and hide the toolbar. The walkthrough uses staged controls and manually corrected captions. Live results can vary.
+This silent walkthrough uses sample phrases from Windows beta 8. See how to launch captions, follow a word, replay a clip and export flashcards.
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kotobar-demo.mp4)
 
-The published Windows beta and walkthrough still use our former name, Kiku. KotoBar keeps the same local library.
+The public Windows download is still Kiku beta 6. KotoBar keeps the same local library.
+
+## KotoBar Pro - Coming soon
+
+The first 100 founding members get lifetime access for **US$1 once**. CPU captions, regular practice and text exports stay free.
+
+- **Windows beta 8** - Copy your emailed key, choose **Activate Pro** on Home and confirm clipboard access. Restart the CUDA build on a compatible NVIDIA PC for GPU acceleration. The standard build runs on CPU.
+- **Anki audio** - Enable **Keep audio clips** before listening. In Transcripts, choose **Export flashcards** and opt into audio. The newest saved clip with matching Japanese text wins, even across sessions. Check the clips before sharing. Copy the WAV files from the adjacent .media folder into your Anki profile's collection.media folder, then import the TSV as Basic cards with a tab separator.
+- **Web** - Paste the same key in **Practice > Activate Pro**. Star a phrase, then select **Review due phrases only**. Progress stays in that browser.
 
 ## First time using KotoBar?
 

@@ -127,6 +127,9 @@ impl Archive {
             self.playing.clear()
         }
     }
+    pub fn wave(path: &Path) -> Result<Vec<u8>> {
+        Ok(wav(&read(path, true)?.1))
+    }
     pub fn play(&mut self, index: usize) -> Result<()> {
         self.stop();
         let pcm = read(&self.clips[index].0, true)?.1;

@@ -548,3 +548,10 @@
             assert_eq!(lib.hovered_row(660, 160), None);
         }
     }
+
+#[test]
+fn audio_cards_keep_text_and_attach_matching_wave() {
+    let input=b"KotoBar transcript\nSession\tTest\nJapanese\tA\nEnglish\tFirst\nJapanese\tB\nEnglish\tSecond\n";
+    let cards=cards_with_audio(input,&mut |jp| Ok((jp=="A").then(||"sample.wav".into()))).unwrap();
+    assert_eq!(cards,"A\tFirst [sound:sample.wav]\nB\tSecond\n");
+}

@@ -98,6 +98,7 @@
                 Bookmarks,
                 Transcripts,
                 Audio,
+                Pro,
                 Tour,
                 Minimize,
                 Close,

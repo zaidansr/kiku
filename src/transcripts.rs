@@ -541,7 +541,7 @@ impl Bookmarks {
 }
 
 // Query text is local to the library. Only read the clipboard after Ctrl+V.
-unsafe fn pasted_text(hwnd: HWND) -> Vec<u16> {
+pub(crate) unsafe fn pasted_text(hwnd: HWND) -> Vec<u16> {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     if OpenClipboard(hwnd) == 0 {
         return vec![];
@@ -621,6 +621,9 @@ fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
 }
 // Use the saved readings so exporting a full episode doesn't require tokenizing it again.
 fn phrase_cards(bytes: &[u8]) -> Result<String> {
+    cards_with_audio(bytes, &mut |_| Ok(None))
+}
+fn cards_with_audio(bytes: &[u8], audio: &mut impl FnMut(&str)->Result<Option<String>>) -> Result<String> {
     let (_, records) = parse_records(bytes)?;
     let mut output = String::new();
     let mut seen = std::collections::HashSet::new();
@@ -632,12 +635,15 @@ fn phrase_cards(bytes: &[u8]) -> Result<String> {
         if !en.trim().is_empty() {
             reading[2] = en;
         }
-        let back = reading
+        let mut back = reading
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("  ·  ");
+        if let Some(name) = audio(&front)? {
+            back.push_str(&format!(" [sound:{name}]"));
+        }
         if back.is_empty() {
             continue;
         }
@@ -705,13 +711,33 @@ unsafe fn export_cards(hwnd: HWND, source: &Path) -> Result<()> {
     let Some(path) = choose_export(hwnd)? else {
         return Ok(());
     };
-    let cards = phrase_cards(
+    let include = crate::pro::active() && MessageBoxW(hwnd,wide("Include audio from the latest saved Revision clip with identical Japanese text? This creates a separate media folder beside your TSV.").as_ptr(),wide("Anki audio").as_ptr(),MB_YESNO)==IDYES;
+    let mut clips = std::collections::HashMap::new();
+    if include {
+        for (p,(jp,_)) in crate::archive::Archive::open()?.clips.drain(..) {
+            clips.insert(clean(jp.trim()),p);
+        }
+    }
+    let media = path.with_extension("media");
+    let mut count_audio = 0;
+    let cards = if include {
+        cards_with_audio(&fs::read(source)?, &mut |jp| {
+            let Some(p) = clips.get(jp) else {return Ok(None)};
+            let data = crate::archive::Archive::wave(p)?;
+            if count_audio == 0 {fs::create_dir(&media).context("Choose a new file name for the media folder")?;}
+            count_audio += 1;
+            let name = format!("kotobar-{}-{count_audio}.wav",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
+            fs::write(media.join(&name),data)?;
+            Ok(Some(name))
+        })?
+    } else {phrase_cards(
         &fs::read(source).context("Could not read this session. Refresh and try again.")?,
-    )?;
+    )?};
     save_cards(&path, &cards)?;
     let count = cards.lines().count();
     let unit = if count == 1 { "phrase" } else { "phrases" };
-    let message = format!("Saved {count} {unit}.\n\nTo study in Anki, import the file as Basic cards with Tab as the separator. Use column 1 for Front and column 2 for Back.");
+    let extra = if count_audio > 0 {format!(" Copy the {count_audio} WAV files from {} into your Anki profile's collection.media folder before importing.",media.display())} else if include {" No matching clips found.".into()} else {String::new()};
+    let message = format!("Saved {count} {unit}.\n\nTo study in Anki, import the file as Basic cards with Tab as the separator. Use column 1 for Front and column 2 for Back.{extra}");
     MessageBoxW(
         hwnd,
         wide(&message).as_ptr(),

@@ -455,7 +455,7 @@ impl Model {
             let warmup_input = [0f32; 17760];
             let mut warmup_fast = false;
             let (ctx, backend) = open_backend(
-                config.cpu_only,
+                config.cpu_only || !crate::pro::active(),
                 |gpu| Self::init(&path, gpu),
                 |ctx| {
                     let started = std::time::Instant::now();

@@ -24,7 +24,7 @@ export default {
   const result = await fetch('https://api.resend.com/emails',{
     method:'POST',headers:{Authorization:'Bearer '+env.RESEND_KEY,'Content-Type':'application/json','Idempotency-Key':'kotobar-'+s.id},
     body:JSON.stringify({from:env.FROM,to:[email],subject:'Your KotoBar Pro lifetime license',
-      text:'Thank you for becoming a founding member! Open '+env.APP_URL+' and choose Practice. Paste the entire key below into Activate Pro. Keep this email to reactivate on another device.\n\n'+license})
+      text:'Thank you for becoming a founding member! On Windows, copy your key and choose Activate Pro on Home. For web reviews, open '+env.APP_URL+' and choose Practice. Paste the entire key below into Activate Pro. Keep this email to reactivate on another device.\n\n'+license})
   });
   return new Response(null,{status:result.ok?200:502});
  }

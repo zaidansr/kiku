@@ -7,6 +7,7 @@ mod dialogue;
 mod live;
 mod menu;
 mod paint;
+mod pro;
 mod reading;
 mod schedule;
 mod speech;
