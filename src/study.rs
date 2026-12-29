@@ -323,7 +323,6 @@ enum HomeControl {
     Bookmarks,
     Transcripts,
     Audio,
-    Pro,
     Tour,
     Minimize,
     Close,
@@ -338,7 +337,6 @@ impl HomeControl {
             Bookmarks,
             Transcripts,
             Audio,
-            Pro,
             Tour,
             Minimize,
             Close,
@@ -363,7 +361,6 @@ impl HomeControl {
             Self::Transcripts if bookmarks => (294., 359., 256., 34.),
             Self::Transcripts => (24., 359., 526., 34.),
             Self::Audio => (457., 408., 72., 30.),
-            Self::Pro => (205.,18.,137.,34.),
             Self::Tour => (352., 18., 105., 34.),
             Self::Minimize => (476., 18., 34., 34.),
             Self::Close => (524., 18., 34., 34.),
@@ -423,7 +420,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_LBUTTONDOWN => {
             let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
-            if (y < 56 && x < 205 && HOME.get()) || y < 9 || x < 8 || x > 566 {
+            if (y < 56 && x < 345 && HOME.get()) || y < 9 || x < 8 || x > 566 {
                 SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
             } else if y < 54 && x >= 520 {
                 HIT.set(Some((541, 30)));
@@ -794,8 +791,6 @@ impl Study {
         }
         c.brand(24., 18., 34., 0.);
         c.left("KotoBar", 69., 35., 25., INK, true);
-        hover_rect(&c, 205.,18.,137.,34.,10.,BUTTON,0xffdce8e2);
-        c.text(if crate::pro::active() {"Pro active"} else {"Activate Pro"},273.,35.,13.,GREEN,true,false);
         hover_rect(&c, 352., 18., 105., 34., 10., BUTTON, 0xffdce8e2);
         c.icon(paint::Icon::Guide, 370., 35., 17., GREEN);
         c.text("Quick tour", 416., 35., 13., INK, true, false);
@@ -1274,15 +1269,6 @@ impl Study {
         let prior_page = self.book.page;
         let was_reading = self.reading();
         if self.home_view {
-            if (18..52).contains(&y) && (205..342).contains(&x) {
-                if !crate::pro::active() && MessageBoxW(self.hwnd,wide("Copy your lifetime key from your email. Read the key from your clipboard now?").as_ptr(),wide("Activate Pro").as_ptr(),MB_YESNO)==IDYES {
-                    let text = String::from_utf16_lossy(&crate::transcripts::pasted_text(self.hwnd));
-                    if let Err(e)=crate::pro::activate(text.trim()){crate::ui::error(&e.to_string());}
-                }
-                if crate::pro::active(){
-                    MessageBoxW(self.hwnd,wide("Lifetime Pro active. Export flashcards in Transcripts to include matching Revision audio. Restart the CUDA build to enable GPU acceleration on supported hardware.").as_ptr(),wide("KotoBar Pro").as_ptr(),MB_OK);
-                }
-            }
             if (18..52).contains(&y) && (352..457).contains(&x) {
                 self.tour = Some(0);
             }

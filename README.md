@@ -10,19 +10,15 @@ KotoBar adds a small floating caption window to your Windows desktop. It listens
 
 [![Watch the KotoBar walkthrough showing Windows captions, Revision and transcript export](docs/kotobar-demo.jpg)](https://zaidansr.github.io/kiku/#demo)
 
-This silent walkthrough uses sample phrases from Windows beta 8. See how to launch captions, follow a word, replay a clip and export flashcards.
+This silent walkthrough uses sample phrases from Windows beta 9. See how to launch captions, follow a word, replay a clip and export flashcards.
 
 [Open the MP4 directly](https://zaidansr.github.io/kiku/kotobar-demo.mp4)
 
 Upgrading from Kiku? KotoBar keeps your existing local library.
 
-## KotoBar Pro - Coming soon
+## Share feedback
 
-The first 100 founding members get lifetime access for **US$1 once**. CPU captions, regular practice and text exports stay free.
-
-- **Windows beta 8** - Copy your lifetime key, choose **Activate Pro** on Home and confirm clipboard access. Restart the CUDA build on a compatible NVIDIA PC for GPU acceleration. The standard build runs on CPU.
-- **Anki audio** - Enable **Keep audio clips** before listening. In Transcripts, choose **Export flashcards** and opt into audio. The newest saved clip with matching Japanese text wins, even across sessions. Check the clips before sharing. Copy the WAV files from the adjacent .media folder into your Anki profile's collection.media folder, then import the TSV as Basic cards with a tab separator.
-- **Web** - Paste the same key in **Practice > Activate Pro**. Star a phrase, then select **Review due phrases only**. Progress stays in that browser.
+[Leave a public beta review on GitHub](https://github.com/zaidansr/kiku/issues/new?template=beta-feedback.md). Tell us what you tried, what worked, and what you would change. Please leave out private recordings and transcripts.
 
 ## First time using KotoBar?
 
@@ -91,7 +87,7 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 
 ## Download for Windows
 
-[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.8).
+[Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.9).
 
 1. Download **KotoBar-Windows-x64-beta.zip** from the release.
 2. Right-click the ZIP, choose **Extract All**, and extract it to any normal folder such as Desktop or Documents (paths with spaces are supported; no administrator rights are required).

@@ -324,19 +324,10 @@ $('export').onclick = async () => {
   finally { button.disabled = false; button.textContent='Export cards'; }
 };
 let pro = false, scheduled = false;
-async function activatePro(token) {
-  try {
-    if (!await validLicense(token)) return notify('Check your license key and try again.');
-    pro = true;
-    $('activation').hidden = true;
-    $('license').value = '';
-    $('reviewMode').hidden = false;
-    db.license = token;
-    persist();
-  } catch { notify('License verification requires a modern browser and a secure connection.'); }
-}
-$('activate').onclick = () => activatePro($('license').value.trim());
-if (db.license) activatePro(db.license);
+if (db.license) validLicense(db.license).then(valid => {
+  pro = valid;
+  $('reviewMode').hidden = !valid;
+}).catch(() => {});
 $('scheduled').onchange = () => practice();
 function practice() {
   scheduled = pro && $('scheduled').checked;

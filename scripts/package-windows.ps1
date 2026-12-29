@@ -749,7 +749,7 @@ $runtimeLine = if ($isGpu) {
 }
 
 $readmeText = @"
-KOTOBAR BETA 8 - WINDOWS
+KOTOBAR BETA 9 - WINDOWS
 
 1. Right-click the downloaded ZIP and choose Extract All.
 2. Open the extracted folder and double-click Start KotoBar.cmd.

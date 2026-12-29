@@ -1,6 +1,6 @@
 /* KotoBar's private app cache. Bump VERSION whenever the app shell changes. */
 'use strict';
-const VERSION = 'v6';
+const VERSION = 'v7';
 const PREFIX = 'kiku-reader-' + new URL(self.registration.scope).pathname + '-';
 const SHELL = PREFIX + 'shell-' + VERSION;
 // Dictionary filenames are immutable; keep their download across shell upgrades.
