@@ -31,3 +31,16 @@ ratePhrase(line,true,0); assert.equal(line.due,86400000);
 ratePhrase(line,true,0); assert.equal(line.days,2);
 ratePhrase(line,false,0); assert.equal(line.days,0);
 console.log('Payment filters, retry identity, offline verification and scheduling passed');
+
+const id='cs_test_'+'a'.repeat(32);
+const claim=()=>worker.fetch(new Request('https://example.com/claim',{method:'POST',body:id}),{...env,STRIPE_READ_KEY:'fixture'});
+const session={id,livemode:false,payment_link:'plink_test',mode:'payment',status:'complete',payment_status:'paid',currency:'usd',amount_total:100};
+globalThis.fetch=async()=>Response.json(session);
+const paid=await claim();
+assert.equal(paid.headers.get('Cache-Control'),'no-store');
+assert(await validLicense(await paid.text()));
+for(const change of [{livemode:true},{payment_status:'unpaid'},{amount_total:10},{payment_link:'other'},{status:'open'}]){
+ globalThis.fetch=async()=>Response.json({...session,...change});
+ assert.equal((await claim()).status,403);
+}
+console.log('Domain-free fulfillment checks passed');
