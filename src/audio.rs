@@ -417,6 +417,7 @@ impl Phrases {
     pub fn listening() -> Self {
         Self {
             voice: crate::voice::Voice::open(),
+            buf: Vec::with_capacity(225 * 320),
             ..Self::default()
         }
     }
@@ -503,6 +504,7 @@ impl Phrases {
             let mut old = std::mem::take(self);
             self.voice = old.voice;
             self.background = old.background;
+            self.buf = Vec::with_capacity(225 * 320);
             // Match the tentative input exactly when speech did not resume.
             if old.quiet >= pause {
                 old.buf.truncate(old.buf.len() - (old.quiet - 5) * 320);
@@ -512,12 +514,10 @@ impl Phrases {
             return (old.speech >= 6).then_some((old.buf, true));
         }
         let elapsed = n - self.onset;
-        let tentative = if self.speech < 24 { 1 } else { 3 };
-        if self.quiet == tentative && self.speech >= 8 && elapsed >= 15 {
-            let mut draft = self.buf.clone();
-            let tail = draft.len() - (tentative - 1) * 320;
-            draft[tail..].fill(0.);
-            draft.resize(draft.len() + (5 - tentative) * 320, 0.);
+        if self.quiet == 1 && self.speech >= 8 && elapsed >= 15 {
+            let mut draft = Vec::with_capacity(self.buf.len() + 1280);
+            draft.extend_from_slice(&self.buf);
+            draft.resize(draft.len() + 1280, 0.);
             return Some((draft, false));
         }
         // Leave the worker free for the imminent final on long phrases.
@@ -536,115 +536,6 @@ impl Phrases {
     }
 }
 
-#[test]
-fn long_phrase_breaks_at_a_dip_and_retains_the_last_word() {
-    let mut p = Phrases::default();
-    for _ in 0..180 {
-        assert!(!matches!(p.feed(&[0.1; 320]), Some((_, true))));
-    }
-    for _ in 0..5 {
-        assert!(!matches!(p.feed(&[0.01; 320]), Some((_, true))));
-    }
-    let (samples, end) = p.feed(&[0.01; 320]).unwrap();
-    assert!(end);
-    assert_eq!(samples.len(), 186 * 320);
-    assert_eq!(samples.last(), Some(&0.01));
-    for n in 1..=225 {
-        let event = p.feed(&[0.1; 320]);
-        if (210..225).contains(&n) {
-            assert!(event.is_none());
-        }
-        if n == 225 {
-            assert!(matches!(event, Some((_, true))));
-        }
-    }
-}
-
-#[test]
-fn sustained_vowel_is_not_background() {
-    let mut p = Phrases::default();
-    for i in 0..40 {
-        let amplitude = if i < 10 && i % 2 == 0 { 0.0003 } else { 0.001 };
-        assert!(!matches!(p.feed(&[amplitude; 320]), Some((_, true))));
-    }
-}
-
-#[test]
-fn quiet_dialogue_still_starts_early() {
-    let mut p = Phrases::default();
-    for _ in 0..100 {
-        assert!(p.feed(&[0.00004; 320]).is_none());
-    }
-    let mut first = None;
-    for n in 1..=40 {
-        let amplitude = if n % 2 == 0 { 0.0014 } else { 0.00045 };
-        if p.feed(&[amplitude; 320]).is_some() {
-            first.get_or_insert(n);
-        }
-    }
-    assert_eq!(first, Some(13));
-    for _ in 0..7 {
-        assert!(!matches!(p.feed(&[0.00004; 320]), Some((_, true))));
-    }
-    assert!(matches!(p.feed(&[0.00004; 320]), Some((_, true))));
-}
-
-#[test]
-fn separate_dialogue_over_steady_sound() {
-    let mut p = Phrases::default();
-    for _ in 0..240 {
-        assert!(p.feed(&[0.006; 320]).is_none());
-    }
-    for _ in 0..2 {
-        for _ in 0..30 {
-            p.feed(&[0.08; 320]);
-        }
-        for _ in 0..6 {
-            assert!(!matches!(p.feed(&[0.006; 320]), Some((_, true))));
-        }
-        for _ in 0..20 {
-            p.feed(&[0.08; 320]);
-        }
-        let mut draft = None;
-        for _ in 0..7 {
-            if let Some((x, end)) = p.feed(&[0.006; 320]) {
-                assert!(!end);
-                draft = Some(x);
-            }
-        }
-        let (samples, end) = p.feed(&[0.006; 320]).unwrap();
-        assert!(end);
-        assert_eq!(draft.unwrap(), samples);
-    }
-    p.feed(&[0.; 320]);
-    assert_eq!(p.background.gate, 0.);
-}
-
-#[test]
-fn opening_draft_cadence() {
-    let mut p = Phrases::default();
-    let drafts: Vec<_> = (1..=30)
-        .filter(|_| matches!(p.feed(&[0.1; 320]), Some((_, false))))
-        .collect();
-    assert_eq!(drafts, [13, 17, 23, 29]);
-}
-
-#[test]
-fn pause_inside_word() {
-    let mut p = Phrases::default();
-    for _ in 0..15 {
-        p.feed(&[0.1; 320]);
-    }
-    for _ in 0..5 {
-        assert!(!matches!(p.feed(&[0.; 320]), Some((_, true))));
-    }
-    for _ in 0..15 {
-        p.feed(&[0.1; 320]);
-    }
-    for _ in 0..5 {
-        assert!(!matches!(p.feed(&[0.; 320]), Some((_, true))));
-    }
-    let (samples, end) = p.feed(&[0.; 320]).unwrap();
-    assert!(end);
-    assert_eq!(samples.len(), 40 * 320);
-}
+#[cfg(test)]
+#[path = "../tests/unit/audio.rs"]
+mod audio_tests;

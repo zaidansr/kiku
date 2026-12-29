@@ -9,12 +9,10 @@ use std::{
     io::Write,
     mem::zeroed,
     path::{Path, PathBuf},
-    ptr::{null, null_mut},
+    ptr::null,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-use windows_sys::Win32::{
-    Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
-};
+use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 type Row = (String, String);
 const W: i32 = 650;
 const H: i32 = 570;
@@ -105,7 +103,18 @@ fn append_entry(out: &mut String, e: &Entry) {
         clean(&e.en)
     ));
 }
-fn parse(bytes: &[u8]) -> Result<(String, Vec<Row>)> {
+fn reading_columns(reader: &Reader, jp: &str) -> [String; 3] {
+    let words = reader.words(jp);
+    let col = |j: usize| {
+        words
+            .iter()
+            .map(|w| w[j].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    [col(1), col(2), col(3)]
+}
+fn parse_records(bytes: &[u8]) -> Result<(String, Vec<(Row, [String; 3])>)> {
     // Only decode complete records. An interrupted write can split a UTF-8 character.
     let end = bytes
         .iter()
@@ -117,37 +126,50 @@ fn parse(bytes: &[u8]) -> Result<(String, Vec<Row>)> {
         "This file is not a Kiku transcript"
     );
     let mut title = String::new();
-    let mut rows: Vec<Row> = vec![];
+    let mut records: Vec<(Row, [String; 3])> = vec![];
     let mut pending = None;
+    let mut reading = [String::new(), String::new(), String::new()];
     // A row is complete only after its newline-terminated English field.
     for line in text
         .split_inclusive('\n')
         .filter(|line| line.ends_with('\n'))
     {
         let line = line.trim_end_matches(['\n', '\r']);
-        if let Some(v) = line.strip_prefix("Session\t") {
-            title = v.to_owned()
-        }
-        if let Some(v) = line.strip_prefix("Japanese\t") {
-            pending = Some(v.to_owned())
-        }
-        if let Some(v) = line.strip_prefix("English\t") {
-            if let Some(jp) = pending.take() {
-                rows.push((jp, v.to_owned()));
+        let Some((field, value)) = line.split_once('\t') else {
+            continue;
+        };
+        match field {
+            "Session" => title = value.to_owned(),
+            "Japanese" => {
+                pending = Some(value.to_owned());
+                reading = [String::new(), String::new(), String::new()];
             }
-        }
-        if let Some((index, en)) = line
-            .strip_prefix("English update\t")
-            .and_then(|v| v.split_once('\t'))
-        {
-            if let Ok(i) = index.parse::<usize>() {
-                if let Some(row) = rows.get_mut(i) {
-                    row.1 = en.to_owned();
+            "Hiragana" => reading[0] = value.to_owned(),
+            "Romaji" => reading[1] = value.to_owned(),
+            "Word meanings" => reading[2] = value.to_owned(),
+            "English" => {
+                if let Some(jp) = pending.take() {
+                    let cols = std::mem::take(&mut reading);
+                    records.push(((jp, value.to_owned()), cols));
                 }
             }
+            "English update" => {
+                if let Some((index, en)) = value.split_once('\t') {
+                    if let Ok(i) = index.parse::<usize>() {
+                        if let Some((row, _)) = records.get_mut(i) {
+                            row.1 = en.to_owned();
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Ok((title, rows))
+    Ok((title, records))
+}
+fn parse(bytes: &[u8]) -> Result<(String, Vec<Row>)> {
+    let (title, records) = parse_records(bytes)?;
+    Ok((title, records.into_iter().map(|(row, _)| row).collect()))
 }
 // Lock a stable sibling rather than a file that is replaced during publication.
 // Windows releases the lock even if an instance exits unexpectedly.
@@ -337,21 +359,14 @@ impl Recorder {
         if due < start || jp.trim().is_empty() || self.indices.contains_key(&due) {
             return Ok(());
         }
-        let words = reader.words(jp);
-        let line = |j: usize| {
-            words
-                .iter()
-                .map(|w| w[j].as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        let [hira, romaji, gloss] = reading_columns(reader, jp);
         self.send(Update::Caption(Entry {
             at: due.duration_since(start).as_millis() as u64,
             jp: jp.into(),
             en: en.into(),
-            hira: line(1),
-            romaji: line(2),
-            gloss: line(3),
+            hira,
+            romaji,
+            gloss,
         }))?;
         self.indices.insert(due, self.count());
         Ok(())
@@ -426,21 +441,12 @@ impl Bookmarks {
         self.schedule.write(&mut out);
         for (i, (jp, en)) in rows.iter().enumerate() {
             let fields = self.readings.entry(jp.clone()).or_insert_with(|| {
-                let words = reader.words(jp);
-                let line = |j: usize| {
-                    clean(
-                        &words
-                            .iter()
-                            .map(|w| w[j].as_str())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
-                };
+                let [hira, romaji, gloss] = reading_columns(reader, jp);
                 format!(
                     "Hiragana\t{}\nRomaji\t{}\nWord meanings\t{}\n",
-                    line(1),
-                    line(2),
-                    line(3)
+                    clean(&hira),
+                    clean(&romaji),
+                    clean(&gloss)
                 )
             });
             out.push_str(&format!(
@@ -615,64 +621,41 @@ fn search_index(bytes: &[u8], rows: &[Row]) -> Vec<String> {
 }
 // Use the saved readings so exporting a full episode doesn't require tokenizing it again.
 fn phrase_cards(bytes: &[u8]) -> Result<String> {
-    let (_, rows) = parse(bytes)?;
+    let (_, records) = parse_records(bytes)?;
     let mut output = String::new();
     let mut seen = std::collections::HashSet::new();
-    let mut rows = rows.iter();
-    let mut reading = ["", "", ""];
-    let mut pending = false;
-    let text = String::from_utf8_lossy(bytes);
-    for line in text.lines() {
-        let Some((field, value)) = line.split_once('\t') else {
+    for ((jp, en), mut reading) in records {
+        let front = clean(jp.trim());
+        if front.is_empty() || seen.contains(&front) {
             continue;
-        };
-        match field {
-            "Japanese" => {
-                reading = ["", "", ""];
-                pending = true;
-            }
-            "Hiragana" => reading[0] = value,
-            "Romaji" => reading[1] = value,
-            "Word meanings" => reading[2] = value,
-            "English" if pending => {
-                pending = false;
-                let Some((jp, en)) = rows.next() else {
-                    break;
-                };
-                let front = clean(jp.trim());
-                if front.is_empty() || seen.contains(&front) {
-                    continue;
-                }
-                if !en.trim().is_empty() {
-                    reading[2] = en;
-                }
-                let back = reading
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("  ·  ");
-                if back.is_empty() {
-                    continue;
-                }
-                for (field, separator) in [(&front, '\t'), (&back, '\n')] {
-                    // Keep formula-like text inert if opened in a spreadsheet.
-                    if field.starts_with(['=', '+', '-', '@', '#']) {
-                        output.push('\'');
-                    }
-                    if field.contains('"') {
-                        output.push('"');
-                        output.push_str(&clean(field).replace('"', "\"\""));
-                        output.push('"');
-                    } else {
-                        output.push_str(&clean(field));
-                    }
-                    output.push(separator);
-                }
-                seen.insert(front);
-            }
-            _ => {}
         }
+        if !en.trim().is_empty() {
+            reading[2] = en;
+        }
+        let back = reading
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        if back.is_empty() {
+            continue;
+        }
+        for (field, separator) in [(&front, '\t'), (&back, '\n')] {
+            // Keep formula-like text inert if opened in a spreadsheet.
+            if field.starts_with(['=', '+', '-', '@', '#']) {
+                output.push('\'');
+            }
+            if field.contains('"') {
+                output.push('"');
+                output.push_str(&clean(field).replace('"', "\"\""));
+                output.push('"');
+            } else {
+                output.push_str(&clean(field));
+            }
+            output.push(separator);
+        }
+        seen.insert(front);
     }
     ensure!(!output.is_empty(), "No complete phrases to export yet.");
     Ok(output)
@@ -715,25 +698,7 @@ fn save_cards(path: &Path, contents: &str) -> Result<()> {
             .is_some_and(|s| s.eq_ignore_ascii_case("tsv")),
         "Choose a file ending in .tsv"
     );
-    let temp = path.with_file_name(format!(
-        ".kiku-{}-{}.tmp",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    ));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)?;
-    let result = (|| {
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result.context("Could not save flashcards")
+    atomic_write(path, contents).context("Could not save flashcards")
 }
 
 unsafe fn export_cards(hwnd: HWND, source: &Path) -> Result<()> {
@@ -944,27 +909,14 @@ pub struct Library {
 }
 impl Library {
     pub unsafe fn new() -> Result<Self> {
-        let name = wide("KikuTranscriptLibrary");
-        let mut wc: WNDCLASSW = zeroed();
-        wc.lpfnWndProc = Some(handler);
-        wc.hInstance = GetModuleHandleW(null());
-        wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        wc.hIcon = paint::app_icon();
-        wc.lpszClassName = name.as_ptr();
-        RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(
+        let hwnd = paint::create_window(
+            "KikuTranscriptLibrary",
+            "Kiku transcripts",
             WS_EX_LAYERED | WS_EX_APPWINDOW,
-            name.as_ptr(),
-            wide("Kiku transcripts").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
             W,
             H,
-            null_mut(),
-            null_mut(),
-            wc.hInstance,
-            null(),
+            Some(handler),
+            true,
         );
         ensure!(!hwnd.is_null(), "Could not create transcript library");
         Ok(Self {
@@ -1084,6 +1036,10 @@ impl Library {
         }
         Ok(())
     }
+    fn step_page(&mut self, delta: isize) {
+        self.page = (self.page as isize + delta).clamp(0, self.pages() as isize - 1) as usize;
+        self.selected = self.page * 4;
+    }
     fn pages(&self) -> usize {
         self.visible.len().div_ceil(4).max(1)
     }
@@ -1179,50 +1135,32 @@ impl Library {
             ShowWindow(self.hwnd, SW_HIDE);
             return Some(vec![]);
         }
-        if key == 0x21 {
-            self.page = self.page.saturating_sub(1);
-            self.selected = self.page * 4;
-            changed = true
-        }
-        if key == 0x22 {
-            self.page = (self.page + 1).min(self.pages() - 1);
-            self.selected = self.page * 4;
-            changed = true
+        if matches!(key, 0x21 | 0x22) {
+            self.step_page(if key == 0x21 { -1 } else { 1 });
+            changed = true;
         }
         if key == 38 && self.selected > 0 {
             self.selected -= 1;
             self.page = self.selected / 4;
-            changed = true
+            changed = true;
         }
         if key == 40 && self.selected + 1 < self.visible.len() {
             self.selected += 1;
             self.page = self.selected / 4;
-            changed = true
+            changed = true;
         }
         if let Some((x, y)) = hit {
             if (77..111).contains(&y) && (535..626).contains(&x) {
                 self.refresh(true);
-                changed = true
+                changed = true;
             }
-            for i in 0..4 {
-                let n = self.page * 4 + i;
-                if n < self.visible.len()
-                    && (24..626).contains(&x)
-                    && (126 + i as i32 * 80..198 + i as i32 * 80).contains(&y)
-                {
-                    self.selected = n;
-                    changed = true
-                }
+            if let Some(n) = self.hovered_row(x, y) {
+                self.selected = n;
+                changed = true;
             }
-            if (516..555).contains(&y) && x < 130 {
-                self.page = self.page.saturating_sub(1);
-                self.selected = self.page * 4;
-                changed = true
-            }
-            if (516..555).contains(&y) && x > 520 {
-                self.page = (self.page + 1).min(self.pages() - 1);
-                self.selected = self.page * 4;
-                changed = true
+            if (516..555).contains(&y) && (x < 130 || x > 520) {
+                self.step_page(if x < 130 { -1 } else { 1 });
+                changed = true;
             }
         }
         let open = key == 13
@@ -1305,154 +1243,64 @@ impl Library {
         c.left("‹ Home", 25., 31., 15., INK, true);
         c.left("Kiku", 115., 31., 20., INK, true);
         if self.selected_session().is_some_and(|s| !s.rows.is_empty()) {
-            button(
-                &c,
-                "Export flashcards",
-                389.,
-                12.,
-                187.,
-                38.,
-                0xffe4efea,
-                TEAL,
-            );
+            button(&c, "Export flashcards", 389., 12., 187., 38., 0xffe4efea, TEAL);
         }
         c.text("×", 615., 31., 22., INK, false, false);
         c.rounded(24., 61., 602., 1., 0.5, LINE);
         c.left("Transcripts", 24., 94., 29., INK, true);
         c.text("Refresh", 579., 95., 13., TEAL, true, false);
-        c.rounded(
-            205.,
-            70.,
-            315.,
-            38.,
-            11.,
-            if self.editing { TEAL } else { 0xffdce5e1 },
-        );
+        c.rounded(205., 70., 315., 38., 11., if self.editing { TEAL } else { 0xffdce5e1 });
         c.rounded(206., 71., 313., 36., 10., 0xffffffff);
         c.icon(paint::Icon::Search, 224., 89., 17., TEAL);
         if self.query.is_empty() {
-            c.left(
-                if self.editing {
-                    "Type or paste a phrase"
-                } else {
-                    "Search captions     Ctrl + F"
-                },
-                242.,
-                89.,
-                13.,
-                DIM,
-                false,
-            );
+            let hint = if self.editing { "Type or paste a phrase" } else { "Search captions     Ctrl + F" };
+            c.left(hint, 242., 89., 13., DIM, false);
         } else {
             let mut text = self.query.as_str();
-            while !text.is_empty() && c.text(text, 0., 0., 14., 0, false, true) > 235. {
+            while !text.is_empty() && paint::measure_text(text, 14., false, true) > 235. {
                 text = &text[text.chars().next().unwrap().len_utf8()..];
             }
-            let w = c.text(text, 0., 0., 14., 0, false, true);
+            let w = paint::measure_text(text, 14., false, true);
             c.text(text, 242. + w / 2., 89., 14., INK, false, true);
             if self.editing {
-                c.rounded(245. + w, 80., 1.5, 18., 0.5, TEAL)
+                c.rounded(245. + w, 80., 1.5, 18., 0.5, TEAL);
             }
             c.text("×", 502., 89., 19., DIM, false, false);
         }
-        let text = if self.error.is_empty() && !self.query.is_empty() {
-            format!(
-                "{} match{}",
-                self.visible.len(),
-                if self.visible.len() == 1 { "" } else { "es" }
-            )
-        } else if self.error.is_empty() {
-            format!(
-                "{} saved session{} · Stored only on this PC",
-                self.sessions.len(),
-                if self.sessions.len() == 1 { "" } else { "s" }
-            )
-        } else {
+        let status = if !self.error.is_empty() {
             "Unable to update the library. Check your storage permissions.".into()
+        } else if !self.query.is_empty() {
+            let n = self.visible.len();
+            format!("{n} match{}", if n == 1 { "" } else { "es" })
+        } else {
+            let n = self.sessions.len();
+            format!("{n} saved session{} · Stored only on this PC", if n == 1 { "" } else { "s" })
         };
-        c.left(&text, 25., 114., 12., DIM, false);
+        c.left(&status, 25., 114., 12., DIM, false);
         if self.visible.is_empty() && !self.query.is_empty() {
             c.text("No matching captions", 325., 260., 24., INK, true, false);
-            c.text(
-                "Try a shorter word or clear the search with Esc.",
-                325.,
-                302.,
-                15.,
-                DIM,
-                false,
-                false,
-            );
+            c.text("Try a shorter word or clear the search with Esc.", 325., 302., 15., DIM, false, false);
         } else if self.sessions.is_empty() {
             c.rounded(248., 191., 154., 117., 23., 0xffe8eeeb);
             for i in 0..4 {
-                c.rounded(
-                    277.,
-                    214. + i as f32 * 17.,
-                    if i == 3 { 65. } else { 96. },
-                    4.,
-                    2.,
-                    0xff9aada5,
-                );
+                c.rounded(277., 214. + i as f32 * 17., if i == 3 { 65. } else { 96. }, 4., 2., 0xff9aada5);
             }
-            c.text(
-                "Your next session starts on the bar",
-                325.,
-                349.,
-                22.,
-                INK,
-                true,
-                false,
-            );
-            c.text(
-                "Use Record for a session or the star for one phrase.",
-                325.,
-                382.,
-                15.,
-                DIM,
-                false,
-                false,
-            );
+            c.text("Your next session starts on the bar", 325., 349., 22., INK, true, false);
+            c.text("Use Record for a session or the star for one phrase.", 325., 382., 15., DIM, false, false);
         } else {
-            for (i, &(session, line)) in self.visible.iter().skip(self.page * 4).take(4).enumerate()
-            {
+            for (i, &(session, line)) in self.visible.iter().skip(self.page * 4).take(4).enumerate() {
                 let s = &self.sessions[session];
                 let y = 126. + 80. * i as f32;
-                let selected = self.page * 4 + i == self.selected;
-                let hovered = self.hover == Some(self.page * 4 + i);
-                c.rounded(
-                    24.,
-                    y,
-                    602.,
-                    72.,
-                    12.,
-                    if selected {
-                        0xffdcece5
-                    } else if hovered {
-                        0xffeef1ed
-                    } else {
-                        0xffffffff
-                    },
-                );
-                c.rounded(
-                    39.,
-                    y + 17.,
-                    35.,
-                    38.,
-                    7.,
-                    if selected { TEAL } else { 0xffe7eeea },
-                );
+                let idx = self.page * 4 + i;
+                let selected = idx == self.selected;
+                let bg = if selected { 0xffdcece5 } else if self.hover == Some(idx) { 0xffeef1ed } else { 0xffffffff };
+                c.rounded(24., y, 602., 72., 12., bg);
+                c.rounded(39., y + 17., 35., 38., 7., if selected { TEAL } else { 0xffe7eeea });
                 if s.path.file_name().is_some_and(|f| f == BOOKMARKS) {
                     c.star(56., y + 36., 0xffefad32, true);
                 } else {
                     for line in 0..3 {
-                        c.rounded(
-                            47.,
-                            y + 28. + line as f32 * 6.,
-                            19.,
-                            2.,
-                            1.,
-                            if selected { 0xffffffff } else { TEAL },
-                        )
+                        c.rounded(47., y + 28. + line as f32 * 6., 19., 2., 1., if selected { 0xffffffff } else { TEAL });
                     }
                 }
                 c.left(&s.title.replace('.', ":"), 89., y + 26., 16., INK, true);
@@ -1474,50 +1322,17 @@ impl Library {
                         s.rows[0].0.chars().take(37).collect::<String>()
                     )
                 };
-                let width = c.text(&preview, -1000., -1000., 13., 0, false, true);
-                c.text(
-                    &preview,
-                    89. + width.min(485.) / 2.,
-                    y + 51.,
-                    13. * (485. / width.max(1.)).min(1.),
-                    DIM,
-                    false,
-                    true,
-                );
+                c.fitted_left(&preview, 89., y + 51., 13., 485., DIM, false, true);
             }
             let ready = self.selected_session().is_some_and(|s| !s.rows.is_empty());
             let open_label = match self.resume() {
                 Some((row, 0)) => format!("Resume at caption {}", row + 1),
-                Some((row, part)) => {
-                    format!(
-                        "Resume caption {} · Part {}",
-                        row + 1,
-                        part.saturating_add(1)
-                    )
-                }
+                Some((row, part)) => format!("Resume caption {} · Part {}", row + 1, part.saturating_add(1)),
                 None if !self.query.is_empty() => "Open matching caption".into(),
                 None => "Open for revision".into(),
             };
-            button(
-                &c,
-                &open_label,
-                24.,
-                468.,
-                240.,
-                40.,
-                if ready { TEAL } else { LINE },
-                if ready { 0xffffffff } else { DIM },
-            );
-            button(
-                &c,
-                "View text file ↗",
-                280.,
-                468.,
-                170.,
-                40.,
-                0xffe8eeea,
-                INK,
-            );
+            button(&c, &open_label, 24., 468., 240., 40., if ready { TEAL } else { LINE }, if ready { 0xffffffff } else { DIM });
+            button(&c, "View text file ↗", 280., 468., 170., 40., 0xffe8eeea, INK);
             if self.query.is_empty() {
                 button(&c, "Delete", 467., 468., 159., 40., 0xfff1e7e4, 0xffb33d31);
             } else {
@@ -1527,15 +1342,7 @@ impl Library {
         if self.page > 0 {
             c.left("← Previous", 26., 535., 14., INK, true)
         }
-        c.text(
-            &format!("{} / {}", self.page + 1, self.pages()),
-            325.,
-            535.,
-            13.,
-            DIM,
-            false,
-            false,
-        );
+        c.text(&format!("{} / {}", self.page + 1, self.pages()), 325., 535., 13., DIM, false, false);
         if self.page + 1 < self.pages() {
             c.text("Next →", 579., 535., 14., INK, true, false);
         }
@@ -1554,550 +1361,5 @@ impl Drop for Library {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn recorded_session_roundtrip() {
-        let root = std::env::temp_dir().join(format!(
-            "kiku-transcripts-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let r = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
-        let mut recorder = Recorder::default();
-        recorder.start_at(&root).unwrap();
-        recorder.stop().unwrap();
-        assert!(scan(&root).unwrap().is_empty());
-        let prior = Instant::now();
-        recorder.start_at(&root).unwrap();
-        assert!(recorder.active());
-        recorder.push(prior, "海", "sea", &r).unwrap();
-        assert_eq!(recorder.count(), 0);
-        let due = Instant::now();
-        recorder.push(due, "海がきれい", "", &r).unwrap();
-        recorder.translate(due, "The sea is beautiful.").unwrap();
-        recorder.stop().unwrap();
-        recorder.push(Instant::now(), "日本", "Japan", &r).unwrap();
-        assert_eq!(recorder.count(), 1);
-        let sessions = scan(&root).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(
-            sessions[0].rows[0],
-            ("海がきれい".into(), "The sea is beautiful.".into())
-        );
-        let contents = fs::read_to_string(&sessions[0].path).unwrap();
-        assert!(contents.contains("Hiragana\t"));
-        assert!(contents.contains("Romaji\t"));
-        assert!(contents.contains("[00:00:"));
-        fs::remove_file(&sessions[0].path).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    #[ignore = "Measures disk throughput on the current machine"]
-    fn transcript_throughput() {
-        let root = std::env::temp_dir().join(format!(
-            "kiku-throughput-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let r = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
-        let mut recorder = Recorder::default();
-        let mut latencies = vec![];
-        recorder.start_at(&root).unwrap();
-        let start = Instant::now();
-        for i in 0..300 {
-            let t = Instant::now();
-            recorder.push(t, "電車に乗ろう", "", &r).unwrap();
-            recorder
-                .translate(t, &format!("Let's take the train. {i}"))
-                .unwrap();
-            latencies.push(t.elapsed().as_micros());
-        }
-        let queued = start.elapsed();
-        recorder.stop().unwrap();
-        let total = start.elapsed();
-        latencies.sort_unstable();
-        println!("300 caption pairs: dispatch={queued:?}, total={total:?}, median={}us, p95={}us, max={}us",latencies[150],latencies[285],latencies[299]);
-        let sessions = scan(&root).unwrap();
-        assert_eq!(sessions[0].rows.len(), 300);
-        for (i, row) in sessions[0].rows.iter().enumerate() {
-            assert_eq!(row.1, format!("Let's take the train. {i}"));
-        }
-        fs::remove_file(&sessions[0].path).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn interrupted_corrections_and_partial_line() {
-        let text="Kiku transcript\nSession\tTest\nJapanese\t駅\nEnglish\t\nJapanese\t駅\nEnglish\tstation\nEnglish update\t0\tthe station\nJapanese\t海\nEnglish\tpartial";
-        let mut broken = text.as_bytes().to_vec();
-        broken.extend([0xe3, 0x81]);
-        let (_, rows) = parse(&broken).unwrap();
-        assert_eq!(
-            rows,
-            vec![
-                ("駅".into(), "the station".into()),
-                ("駅".into(), "station".into())
-            ]
-        );
-    }
-    #[test]
-    fn repeated_sentences_with_delayed_english() {
-        let root = std::env::temp_dir().join(format!(
-            "kiku-delay-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
-        let mut rec = Recorder::default();
-        rec.start_at(&root).unwrap();
-        let due = Instant::now();
-        let stamp = |i| due + std::time::Duration::from_millis(i);
-        for i in 0..1000 {
-            rec.push(stamp(i), "駅", "", &reader).unwrap();
-        }
-        for i in (0..1000).rev() {
-            rec.translate(stamp(i), &format!("Station {i}")).unwrap();
-        }
-        rec.stop().unwrap();
-        let sessions = scan(&root).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].rows.len(), 1000);
-        for (i, row) in sessions[0].rows.iter().enumerate() {
-            assert_eq!(row.1, format!("Station {i}"));
-        }
-        assert!(!fs::read_to_string(&sessions[0].path)
-            .unwrap()
-            .contains("English update\t"));
-        fs::remove_file(&sessions[0].path).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn writer_failures_reach_stop() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            drop(rx);
-            anyhow::bail!("Disk error")
-        });
-        let mut rec = Recorder {
-            writer: Some(Writer { tx, thread }),
-            started: Some(Instant::now()),
-            indices: Default::default(),
-        };
-        assert!(rec.stop().unwrap_err().to_string().contains("Disk error"));
-        assert!(!rec.active());
-    }
-    #[test]
-    fn bookmarks_persist_toggle_and_protect_existing_files() {
-        let root = std::env::temp_dir().join(format!(
-            "kiku-stars-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
-        let mut marks = Bookmarks::default();
-        let a = ("駅".into(), "station".into());
-        let b = ("電車".into(), "train".into());
-        assert!(marks.toggle_at(&root, &a, &reader).unwrap());
-        assert!(marks.toggle_at(&root, &b, &reader).unwrap());
-        assert_eq!(scan(&root).unwrap()[0].rows, vec![b.clone(), a.clone()]);
-        let word = reader.words("駅").remove(0);
-        Bookmarks::rate_at(&root, &reader, &word, true).unwrap();
-        marks = Bookmarks::load(&root).unwrap();
-        assert_eq!(
-            marks.schedule.status(&word, crate::schedule::now()),
-            "EXTRA PRACTICE"
-        );
-        assert_eq!(marks.rows, vec![b.clone(), a.clone()]);
-
-        let shared = ("駅で".into(), "at the station".into());
-        assert!(marks.toggle_at(&root, &shared, &reader).unwrap());
-        assert!(!marks.toggle_at(&root, &a, &reader).unwrap());
-        assert_eq!(
-            marks.schedule.status(&word, crate::schedule::now()),
-            "EXTRA PRACTICE"
-        );
-        assert!(!marks.toggle_at(&root, &shared, &reader).unwrap());
-        assert_eq!(
-            marks.schedule.status(&word, crate::schedule::now()),
-            "NEW WORD"
-        );
-        assert!(!marks.toggle_at(&root, &b, &reader).unwrap());
-        assert!(scan(&root).unwrap().is_empty());
-        marks.toggle_at(&root, &a, &reader).unwrap();
-        let path = root.join(BOOKMARKS);
-        fs::remove_file(&path).unwrap();
-        marks.toggle_at(&root, &b, &reader).unwrap();
-        assert_eq!(marks.rows, vec![b.clone()]);
-        fs::write(&path, "Unrelated file").unwrap();
-        assert!(marks.toggle_at(&root, &a, &reader).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "Unrelated file");
-        fs::remove_file(path).unwrap();
-        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn search_handles_kana_romaji_and_late_english() {
-        let bytes="Kiku transcript\nSession\tTest\nJapanese\t電車\nHiragana\tでん しゃ\nRomaji\tDEN SHA\nWord meanings\ttrain\nEnglish\told text\nEnglish update\t0\tCatch the railway\nJapanese\t海\nEnglish\tsea\n".as_bytes();
-        let (_, rows) = parse(bytes).unwrap();
-        let index = search_index(bytes, &rows);
-        for q in ["電車", "デンシャ", "でんしゃ", "Densha", "TrAiN", "Railway"] {
-            assert!(index[0].contains(&normalize(q)));
-            assert!(!index[1].contains(&normalize(q)));
-        }
-        assert!(!index[0].contains("oldtext"));
-        assert_eq!(normalize("NOrō"), "noro");
-        assert_eq!(
-            normalize("電車　アツイ ŌūĀēī\tİ"),
-            "電車あついouaeii\u{307}"
-        );
-    }
-    #[test]
-    fn flashcard_export_roundtrip() {
-        let bytes = "Kiku transcript\nSession\tBookmarks\nJapanese\t駅\nHiragana\tえき\nRomaji\teki\nEnglish\tOld\nJapanese\t海\nWord meanings\tsea\nEnglish\t\nJapanese\t駅\nEnglish\tDuplicate\nEnglish update\t0\tTrain\tstation\nJapanese\t@駅\nEnglish\t=1+1\nJapanese\tIncomplete\nEnglish\tPartial".as_bytes();
-        let cards = phrase_cards(bytes).unwrap();
-        assert_eq!(
-            cards,
-            "駅\tえき  ·  eki  ·  Train station\n海\tsea\n'@駅\t'=1+1\n"
-        );
-        assert_eq!(
-            phrase_cards("Kiku transcript\nJapanese\t海\nEnglish\t\"sea\"\n".as_bytes()).unwrap(),
-            "海\t\"\"\"sea\"\"\"\n"
-        );
-        assert!(phrase_cards(b"Kiku transcript\n").is_err());
-        assert!(phrase_cards(b"Invalid\n").is_err());
-        let root = std::env::temp_dir().join(format!("kiku-cards-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let source = root.join(BOOKMARKS);
-        fs::write(&source, bytes).unwrap();
-        assert!(save_cards(&source, &cards).is_err());
-        let out = root.join("旅行.TSV");
-        save_cards(&out, "prior").unwrap();
-        save_cards(&out, &cards).unwrap();
-        assert_eq!(fs::read_to_string(&out).unwrap(), cards);
-        assert_eq!(fs::read(&source).unwrap(), bytes);
-        fs::remove_file(source).unwrap();
-        fs::remove_file(out).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    #[ignore = "Measures synthetic transcript library reloads"]
-    fn library_throughput() {
-        let root = std::env::temp_dir().join(format!(
-            "kiku-library-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let entry = Entry {
-            at: 2345,
-            jp: "今日は電車で海に行こう".into(),
-            hira: "きょう は でんしゃ で うみ に いこう".into(),
-            romaji: "kyou wa densha de umi ni ikou".into(),
-            gloss: "today topic train by sea to let's go".into(),
-            en: "Let's take the train to the sea today.".into(),
-        };
-        let data = serialize("Session", &vec![entry; 500]);
-        let paths = (0..80)
-            .map(|i| root.join(format!("{i:03}.txt")))
-            .collect::<Vec<_>>();
-        for p in &paths {
-            fs::write(p, &data).unwrap();
-        }
-        let mut sessions = vec![];
-        for phase in ["cold", "reopen", "one_changed"] {
-            let mut times = vec![];
-            for i in 0..7 {
-                if phase == "cold" {
-                    sessions.clear();
-                }
-                if phase == "one_changed" {
-                    fs::write(&paths[0], format!("{data}English update\t0\tEdit {i}\n")).unwrap();
-                }
-                let start = Instant::now();
-                sessions = reload(&root, &mut sessions, false).unwrap();
-                times.push(start.elapsed().as_micros());
-                assert_eq!(sessions.len(), 80);
-                assert_eq!(sessions[0].search.len(), 500);
-                if phase == "one_changed" {
-                    assert_eq!(sessions.last().unwrap().rows[0].1, format!("Edit {i}"));
-                }
-            }
-            times.sort_unstable();
-            println!("LIB {phase} median={}us max={}us", times[3], times[6]);
-        }
-        for p in paths {
-            fs::remove_file(p).unwrap();
-        }
-        fs::remove_dir(root).unwrap();
-    }
-    #[test]
-    fn library_reuses_only_matching_content() {
-        unsafe {
-            paint::init();
-        }
-        let root = std::env::temp_dir().join(format!(
-            "kiku-reload-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let path = root.join("a.txt");
-        let extra = root.join(BOOKMARKS);
-        let make = |word: &str| {
-            format!("Kiku transcript\nSession\tTest\nJapanese\t駅\nEnglish\ttrain\nJapanese\t海\nEnglish\t{word}\n")
-        };
-        fs::write(&path, make("sea")).unwrap();
-        let mut lib = unsafe { Library::new().unwrap() };
-        lib.refresh_from(&root, false).unwrap();
-        lib.set_query("sea".into());
-        let old = lib.sessions[0].search.as_ptr();
-        fs::write(&extra, make("sea")).unwrap();
-        // A newer session must not take the selected match.
-        let newer = root.join("z.txt");
-        fs::write(&newer, make("sea")).unwrap();
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.selected_session().unwrap().path, path);
-        assert_eq!(lib.selected_session().unwrap().search.as_ptr(), old);
-        assert_eq!(lib.matched_line(), 1);
-        assert_eq!(lib.visible.len(), 3);
-        fs::write(&extra, make("sky")).unwrap();
-        assert!(lib
-            .sessions
-            .iter()
-            .find(|s| s.path == extra)
-            .unwrap()
-            .remove_if_unchanged()
-            .is_err());
-        assert_eq!(fs::read_to_string(&extra).unwrap(), make("sky"));
-        fs::remove_file(&newer).unwrap();
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.visible.len(), 1);
-        assert_eq!(lib.selected_session().unwrap().path, path);
-        lib.set_query("sky".into());
-        assert!(lib.is_bookmarks());
-        lib.sessions
-            .iter_mut()
-            .find(|s| s.path == extra)
-            .unwrap()
-            .search
-            .clear();
-        lib.refresh_from(&root, true).unwrap();
-        assert!(lib.is_bookmarks());
-        assert!(lib.refresh_from(&path, false).is_err());
-        assert!(lib.is_bookmarks());
-        fs::remove_file(path).unwrap();
-        fs::remove_file(extra).unwrap();
-        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
-        fs::remove_dir(&root).unwrap();
-        lib.refresh_from(&root, false).unwrap();
-        assert!(lib.sessions.is_empty() && lib.visible.is_empty());
-    }
-
-    #[test]
-    fn reading_position_survives_reopen_and_yields_to_search() {
-        unsafe {
-            paint::init();
-        }
-        let root = std::env::temp_dir().join(format!(
-            "kiku-position-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let file = root.join("episode.txt");
-        let pos = root.join(POSITIONS);
-        let data="Kiku transcript\nSession\tEpisode one\nJapanese\t海に行こう\nEnglish\tBeach\nJapanese\t今日は友達と一緒に電車に乗って海を見に行きました\nEnglish\tTrain ride\n";
-        fs::write(&file, data).unwrap();
-        let mut lib = unsafe { Library::new().unwrap() };
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.revision_start(), (0, 0));
-        lib.save_progress(1, 1).unwrap();
-        assert!(!fs::read_to_string(&pos).unwrap().contains("海"));
-        drop(lib);
-        let mut lib = unsafe { Library::new().unwrap() };
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.revision_start(), (1, 1));
-        if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
-            unsafe {
-                lib.draw()
-                    .export(Path::new(&path).join("resume.raw"))
-                    .unwrap();
-            }
-        }
-        lib.set_query("beach".into());
-        assert_eq!(lib.revision_start(), (0, 0));
-        lib.save_progress(0, 0).unwrap();
-        lib.set_query("ride".into());
-        assert_eq!(lib.revision_start(), (1, 0));
-        lib.set_query(String::new());
-        assert_eq!(lib.revision_start(), (1, 1));
-        lib.save_progress(0, 0).unwrap();
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.revision_start(), (0, 0));
-        lib.save_progress(1, 1).unwrap();
-        fs::write(&file, data.replace("Beach", "Water")).unwrap();
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.revision_start(), (0, 0));
-        fs::write(&pos, "invalid").unwrap();
-        assert!(lib.save_progress(1, 1).is_err());
-        assert_eq!(fs::read_to_string(&pos).unwrap(), "invalid");
-        lib.refresh_from(&root, false).unwrap();
-        assert_eq!(lib.revision_start(), (0, 0));
-        assert_eq!(
-            fs::read_to_string(&file).unwrap(),
-            data.replace("Beach", "Water")
-        );
-        fs::remove_file(file).unwrap();
-        fs::remove_file(pos).unwrap();
-        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn concurrent_bookmark_edits_preserve_ratings_and_rows() {
-        let reader = Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
-        let root = std::env::temp_dir().join(format!(
-            "kiku-marks-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut first = Bookmarks::default();
-        first
-            .toggle_at(&root, &("駅".into(), "station".into()), &reader)
-            .unwrap();
-        let word = reader.words("駅").remove(0);
-        let barrier = std::sync::Barrier::new(4);
-        std::thread::scope(|scope| {
-            for jp in ["電車", "海", "空"] {
-                let (root, reader, barrier) = (&root, &reader, &barrier);
-                scope.spawn(move || {
-                    let mut marks = Bookmarks::load(root).unwrap();
-                    barrier.wait();
-                    assert!(marks
-                        .toggle_at(root, &(jp.into(), String::new()), reader)
-                        .unwrap());
-                });
-            }
-            barrier.wait();
-            Bookmarks::rate_at(&root, &reader, &word, true).unwrap();
-        });
-        let current = Bookmarks::load(&root).unwrap();
-        assert_eq!(current.rows.len(), 4);
-        assert_eq!(
-            current.schedule.status(&word, crate::schedule::now()),
-            "EXTRA PRACTICE"
-        );
-        fs::remove_file(root.join(BOOKMARKS)).unwrap();
-        fs::remove_file(root.join(STUDY_LOCK)).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn concurrent_readers_preserve_each_others_positions() {
-        unsafe {
-            paint::init();
-        }
-        let root = std::env::temp_dir().join(format!(
-            "kiku-merge-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let data="Kiku transcript\nSession\tTest\nJapanese\t海\nEnglish\tsea\nJapanese\t電車\nEnglish\ttrain\n";
-        for i in 0..6 {
-            fs::write(root.join(format!("{i}.txt")), data).unwrap();
-        }
-        let foreign = root.join("reading-v1.tmp");
-        fs::write(&foreign, "preserve").unwrap();
-        let sessions = scan(&root).unwrap();
-        let mut first = unsafe { Library::new().unwrap() };
-        let mut second = unsafe { Library::new().unwrap() };
-        first.refresh_from(&root, false).unwrap();
-        second.refresh_from(&root, false).unwrap();
-        second.selected = 1;
-        first.save_progress(1, 0).unwrap();
-        second.save_progress(1, 0).unwrap();
-        first.refresh_from(&root, false).unwrap();
-        assert_eq!(first.positions.len(), 2);
-        first.save_progress(0, 0).unwrap();
-        second.save_progress(0, 0).unwrap();
-        assert!(second.positions.is_empty());
-        let barrier = std::sync::Barrier::new(sessions.len());
-        std::thread::scope(|scope| {
-            for session in &sessions {
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-                    session.update_position(1, 0).unwrap();
-                });
-            }
-        });
-        let path = root.join(POSITIONS);
-        let all = || serde_json::from_slice::<Positions>(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(all().len(), 6);
-        sessions[0].remove_if_unchanged().unwrap();
-        sessions[0].update_position(0, 0).unwrap();
-        assert!(sessions[0].update_position(1, 0).is_err());
-        assert_eq!(all().len(), 5);
-        fs::write(&sessions[1].path, data.replace("sea", "sky")).unwrap();
-        assert!(sessions[1].update_position(0, 0).is_err());
-        sessions[2].update_position(0, 0).unwrap();
-        assert_eq!(all().len(), 4);
-        assert_eq!(fs::read_to_string(&foreign).unwrap(), "preserve");
-        for s in &sessions[1..] {
-            fs::remove_file(&s.path).unwrap();
-        }
-        for file in [path, foreign, root.join(STUDY_LOCK)] {
-            fs::remove_file(file).unwrap();
-        }
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn library_render() {
-        unsafe {
-            paint::init();
-            let mut lib = Library::new().unwrap();
-            lib.sessions = vec![Session {
-                fingerprint: 0,
-                search: vec!["海がきれい\tumi".into()],
-                path: PathBuf::from("sample.txt"),
-                title: "2026-12-15  20.30.00".into(),
-                rows: vec![("海がきれい".into(), "The sea is beautiful.".into())],
-            }];
-            lib.refilter();
-            if let Ok(p) = std::env::var("KIKU_STUDY_PREVIEW") {
-                lib.draw()
-                    .export(Path::new(&p).join("transcripts.raw"))
-                    .unwrap()
-            }
-            assert_eq!(lib.pages(), 1);
-            assert_eq!(lib.hovered_row(35, 135), None);
-            lib.selected = 1;
-            for x in 24..626 {
-                assert_eq!(lib.hovered_row(x, 160), Some(0));
-            }
-            assert_eq!(lib.hovered_row(50, 198), None);
-            assert_eq!(lib.hovered_row(660, 160), None);
-        }
-    }
-}
+#[path = "../tests/unit/transcripts.rs"]
+mod tests;

@@ -20,7 +20,8 @@ extern "C" {
 
 pub struct Voice {
     ctx: NonNull<c_void>,
-    buffer: Vec<f32>,
+    buffer: [f32; 512],
+    filled: usize,
     probability: f32,
 }
 impl Voice {
@@ -44,23 +45,29 @@ impl Voice {
         unsafe { whisper_vad_reset_state(ctx.as_ptr()) };
         Some(Self {
             ctx,
-            buffer: Vec::with_capacity(832),
+            buffer: [0.; 512],
+            filled: 0,
             probability: 0.,
         })
     }
-    pub fn update(&mut self, samples: &[f32]) -> Option<f32> {
-        self.buffer.extend_from_slice(samples);
+    pub fn update(&mut self, mut samples: &[f32]) -> Option<f32> {
         let ctx = self.ctx.as_ptr();
-        while self.buffer.len() >= 512 {
-            unsafe {
-                if !whisper_vad_detect_speech_no_reset(ctx, self.buffer.as_ptr(), 512)
-                    || whisper_vad_n_probs(ctx) < 1
-                {
-                    return None;
+        while !samples.is_empty() {
+            let take = samples.len().min(512 - self.filled);
+            self.buffer[self.filled..self.filled + take].copy_from_slice(&samples[..take]);
+            self.filled += take;
+            samples = &samples[take..];
+            if self.filled == 512 {
+                unsafe {
+                    if !whisper_vad_detect_speech_no_reset(ctx, self.buffer.as_ptr(), 512)
+                        || whisper_vad_n_probs(ctx) < 1
+                    {
+                        return None;
+                    }
+                    self.probability = *whisper_vad_probs(ctx).as_ref()?;
                 }
-                self.probability = *whisper_vad_probs(ctx).as_ref()?;
+                self.filled = 0;
             }
-            self.buffer.drain(..512);
         }
         self.probability.is_finite().then_some(self.probability)
     }

@@ -79,9 +79,35 @@ impl Reader {
         let mut paths = vec![Vec::<Node>::new(); text.len() + 1];
         paths[0].push(Node::default());
         let d = &self.dic;
+        let mut best_for_left: Vec<(usize, i32, usize)> = Vec::new();
         for (i, ch) in text.char_indices() {
+            best_for_left.clear();
+            let mut push_choice =
+                |paths: &mut [Vec<Node>], end: usize, left: usize, right: usize, delta: i32, feat: usize, id: usize| {
+                let (base_cost, index) = match best_for_left.iter().find(|(l, _, _)| *l == left) {
+                    Some(&(_, c, idx)) => (c, idx),
+                    None => {
+                        let (c, idx) = paths[i]
+                            .iter()
+                            .enumerate()
+                            .map(|(k, n)| (n.cost + self.connection(n.right, left), k))
+                            .min()
+                            .unwrap();
+                        best_for_left.push((left, c, idx));
+                        (c, idx)
+                    }
+                };
+                paths[end].push(Node {
+                    right,
+                    cost: base_cost + delta,
+                    prev: i,
+                    index,
+                    feat,
+                    id,
+                });
+            };
+            push_choice(&mut paths, i + ch.len_utf8(), 0, 0, 19000, 0, 0);
             let mut base = u32at(d, 72);
-            let mut choices = vec![(i + ch.len_utf8(), 0, 0, 19000, 0, 0)];
             for (j, b) in text.as_bytes()[i..].iter().enumerate() {
                 let offset = 72 + (base + *b as usize + 1) * 8;
                 if offset + 8 > self.token || u32at(d, offset + 4) != base {
@@ -97,32 +123,17 @@ impl Reader {
                     let key = (!v) as usize;
                     for k in 0..(key & 255) {
                         let pos = self.token + 16 * ((key >> 8) + k);
-                        choices.push((
+                        push_choice(
+                            &mut paths,
                             i + j + 1,
                             short(d, pos) as usize,
                             short(d, pos + 2) as usize,
                             short(d, pos + 6),
                             self.feature + u32at(d, pos + 8),
                             (key >> 8) + k + 1,
-                        ));
+                        );
                     }
                 }
-            }
-            for (end, left, right, delta, feat, id) in choices {
-                let (cost, index) = paths[i]
-                    .iter()
-                    .enumerate()
-                    .map(|(k, n)| (n.cost + self.connection(n.right, left) + delta, k))
-                    .min()
-                    .unwrap();
-                paths[end].push(Node {
-                    right,
-                    cost,
-                    prev: i,
-                    index,
-                    feat,
-                    id,
-                });
             }
         }
         let mut pos = text.len();
@@ -130,7 +141,7 @@ impl Reader {
             .iter()
             .min_by_key(|n| n.cost + self.connection(n.right, 0))
             .unwrap();
-        let mut stack = vec![];
+        let mut stack = Vec::with_capacity(text.len() / 3 + 1);
         while pos > 0 {
             let s = &text[n.prev..pos];
             let fields = if n.feat == 0 {
@@ -142,7 +153,7 @@ impl Reader {
             pos = n.prev;
             n = &paths[pos][n.index];
         }
-        let mut out: Vec<Word> = vec![];
+        let mut out: Vec<Word> = Vec::with_capacity(stack.len());
         for (s, f, meaning, tail) in stack.into_iter().rev() {
             if s.trim().is_empty() {
                 continue;

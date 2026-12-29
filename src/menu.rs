@@ -1,13 +1,8 @@
-use crate::paint::{wide, Canvas};
-use std::{
-    cell::Cell,
-    mem::zeroed,
-    ptr::{null, null_mut},
-};
+use crate::paint::Canvas;
+use std::{cell::Cell, mem::zeroed};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
-    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, SetFocus},
         WindowsAndMessaging::*,
@@ -16,6 +11,21 @@ use windows_sys::Win32::{
 
 const W: i32 = 384;
 const H: i32 = 550;
+const MIN_W: i32 = 280;
+
+fn menu_width(work_w: i32) -> i32 {
+    W.min(work_w.max(MIN_W))
+}
+
+fn menu_position(bar_rect: RECT, work: RECT, menu_w: i32, menu_h: i32) -> (i32, i32) {
+    let x = (bar_rect.right - menu_w).clamp(work.left, (work.right - menu_w).max(work.left));
+    let y = if bar_rect.bottom + menu_h + 6 <= work.bottom {
+        bar_rect.bottom + 6
+    } else {
+        (bar_rect.top - menu_h - 6).max(work.top)
+    };
+    (x, y)
+}
 const PAPER: u32 = 0xfff8f8f5;
 const INK: u32 = 0xff172d38;
 const TEAL: u32 = 0xff126857;
@@ -91,31 +101,20 @@ pub struct Menu {
     reviewing: bool,
     shortcut: Option<String>,
     timing: String,
+    w: i32,
     x: i32,
     y: i32,
 }
 impl Menu {
     pub unsafe fn new() -> anyhow::Result<Self> {
-        let name = wide("KikuOptions");
-        let mut wc: WNDCLASSW = zeroed();
-        wc.lpfnWndProc = Some(handler);
-        wc.lpszClassName = name.as_ptr();
-        wc.hInstance = GetModuleHandleW(null());
-        wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
-        RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(
+        let hwnd = crate::paint::create_window(
+            "KikuOptions",
+            "Kiku viewing options",
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            name.as_ptr(),
-            wide("Kiku viewing options").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
             W,
             H,
-            null_mut(),
-            null_mut(),
-            wc.hInstance,
-            null(),
+            Some(handler),
+            false,
         );
         anyhow::ensure!(!hwnd.is_null(), "Could not create Kiku options");
         Ok(Self {
@@ -130,6 +129,7 @@ impl Menu {
             reviewing: false,
             shortcut: None,
             timing: String::new(),
+            w: W,
             x: 0,
             y: 0,
         })
@@ -220,12 +220,8 @@ impl Menu {
             &mut monitor,
         );
         let work = monitor.rcWork;
-        self.x = (rect.right - W).clamp(work.left, (work.right - W).max(work.left));
-        self.y = if rect.bottom + H + 6 <= work.bottom {
-            rect.bottom + 6
-        } else {
-            (rect.top - H - 6).max(work.top)
-        };
+        self.w = menu_width(work.right - work.left);
+        (self.x, self.y) = menu_position(rect, work, self.w, H);
         POINTER.set(None);
         CLICK.set(None);
         KEY.set(0);
@@ -249,7 +245,7 @@ impl Menu {
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         self.items
             .iter()
-            .position(|r| r.enabled && (14..W - 14).contains(&x) && (r.y..r.y + 36).contains(&y))
+            .position(|r| r.enabled && (14..self.w - 14).contains(&x) && (r.y..r.y + 36).contains(&y))
     }
     fn move_selection(&mut self, down: bool) {
         let choices: Vec<_> = self
@@ -307,7 +303,7 @@ impl Menu {
             return None;
         }
         if let Some((x, y)) = CLICK.take() {
-            if !(0..W).contains(&x) || !(0..H).contains(&y) {
+            if !(0..self.w).contains(&x) || !(0..H).contains(&y) {
                 self.close();
                 return None;
             }
@@ -354,10 +350,13 @@ impl Menu {
         None
     }
     unsafe fn draw(&self) -> Canvas {
-        let c = Canvas::paper(W, H);
-        c.rounded(0., 3., W as f32, H as f32 - 3., 18., 0x38203239);
-        c.rounded(1., 0., W as f32 - 2., H as f32 - 6., 17., 0xffdfe4df);
-        c.rounded(2., 1., W as f32 - 4., H as f32 - 8., 16., PAPER);
+        let w = self.w;
+        let wf = w as f32;
+        let shrink = (W - w).max(0) as f32;
+        let c = Canvas::paper(w, H);
+        c.rounded(0., 3., wf, H as f32 - 3., 18., 0x38203239);
+        c.rounded(1., 0., wf - 2., H as f32 - 6., 17., 0xffdfe4df);
+        c.rounded(2., 1., wf - 4., H as f32 - 8., 16., PAPER);
         if self.recent {
             c.left("RECENT CAPTIONS", 25., 76., 10., DIM, true);
             if self.history.is_empty() {
@@ -381,36 +380,24 @@ impl Menu {
         } else {
             c.left("Viewing options", 25., 31., 20., INK, true);
             c.left("CAPTIONS", 25., 54., 9., DIM, true);
-            c.rounded(24., 154., 336., 1., 0.5, 0xffe0e5e0);
+            c.rounded(24., 154., wf - 48., 1., 0.5, 0xffe0e5e0);
             c.left("YOUR WORKSPACE", 25., 171., 9., DIM, true);
-            c.rounded(24., 340., 336., 1., 0.5, 0xffe0e5e0);
+            c.rounded(24., 340., wf - 48., 1., 0.5, 0xffe0e5e0);
         }
         for (index, r) in self.items.iter().enumerate() {
             if self.hovered == Some(index) {
-                c.rounded(14., r.y as f32, 356., 36., 9., ROW);
+                c.rounded(14., r.y as f32, wf - 28., 36., 9., ROW);
             }
             let color = if r.enabled { INK } else { DIM };
-            let limit = if r.toggle.is_some() {
+            let limit = (if r.toggle.is_some() {
                 262.
             } else if !r.hint.is_empty() {
-                if self.recent {
-                    286.
-                } else {
-                    218.
-                }
+                if self.recent { 286. } else { 218. }
             } else {
                 318.
-            };
-            let mut title = r.label.clone();
-            while c.text(&title, -5000., 0., 14., 0, true, true) > limit {
-                title.pop();
-                if title.is_empty() {
-                    break;
-                }
-            }
-            if title != r.label {
-                title.push('…')
-            }
+            } - shrink)
+                .max(100.);
+            let title = truncate(&r.label, limit, 14., true, true, true);
             if !self.recent {
                 use crate::paint::Icon::*;
                 let icon = match r.id {
@@ -425,13 +412,7 @@ impl Menu {
                     6 => Eye,
                     _ => Clock,
                 };
-                c.icon(
-                    icon,
-                    35.,
-                    r.y as f32 + 18.,
-                    17.,
-                    if r.enabled { 0xff126857 } else { DIM },
-                );
+                c.icon(icon, 35., r.y as f32 + 18., 17., if r.enabled { 0xff126857 } else { DIM });
             }
             c.left(
                 &title,
@@ -442,39 +423,36 @@ impl Menu {
                 !self.recent || index == 0,
             );
             if let Some(on) = r.toggle {
-                c.pill(
-                    314.,
-                    r.y as f32 + 8.,
-                    43.,
-                    21.,
-                    if on { TEAL } else { 0xffdce2dd },
-                );
-                c.pill(
-                    if on { 338. } else { 317. },
-                    r.y as f32 + 11.,
-                    15.,
-                    15.,
-                    0xffffffff,
-                );
+                c.pill(wf - 70., r.y as f32 + 8., 43., 21., if on { TEAL } else { 0xffdce2dd });
+                c.pill(if on { wf - 46. } else { wf - 67. }, r.y as f32 + 11., 15., 15., 0xffffffff);
             }
             if !r.hint.is_empty() {
-                let width = c.text(&r.hint, 0., 0., 11., 0, false, false);
-                c.left(&r.hint, 357. - width, r.y as f32 + 18., 11., DIM, false);
+                let width = crate::paint::measure_text(&r.hint, 11., false, false);
+                c.left(&r.hint, wf - 27. - width, r.y as f32 + 18., 11., DIM, false);
             }
         }
-        c.rounded(24., 511., 336., 1., 0.5, 0xffe0e5e0);
+        c.rounded(24., 511., wf - 48., 1., 0.5, 0xffe0e5e0);
         let timing = self
             .timing
             .replace("Caption processing · ", "")
             .replace("Caption processing", "")
             .replace(" median · ", " median / ");
-        let mut status = timing;
-        while c.text(&status, 0., 0., 10., 0, false, false) > 330. {
-            status.pop();
-        }
+        let status = truncate(&timing, (wf - 54.).max(100.), 10., false, false, false);
         c.left(&status, 26., 529., 10., DIM, false);
         c
     }
+}
+unsafe fn truncate(s: &str, limit: f32, size: f32, bold: bool, outline: bool, ellipsis: bool) -> String {
+    let mut out = s.to_owned();
+    while crate::paint::measure_text(&out, size, bold, outline) > limit {
+        if out.pop().is_none() {
+            break;
+        }
+    }
+    if ellipsis && out.len() != s.len() {
+        out.push('…');
+    }
+    out
 }
 impl Drop for Menu {
     fn drop(&mut self) {
@@ -485,53 +463,5 @@ impl Drop for Menu {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn navigation_and_render() {
-        unsafe {
-            crate::paint::init();
-            let mut m = Menu::new().unwrap();
-            m.shortcut = Some("Ctrl+Alt+K".into());
-            m.english = true;
-            m.history = vec![(3, "今日はいい天気ですね。".into())];
-            m.timing = "Caption processing · 23 ms median · 12 updates".into();
-            m.rebuild();
-            assert_eq!(m.hit(50, 75), Some(0));
-            m.move_selection(true);
-            assert_eq!(m.hovered, Some(0));
-            m.move_selection(false);
-            assert_eq!(m.hovered, Some(m.items.len() - 1));
-            assert!(m.items.iter().any(|r| r.id == 203));
-            if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
-                m.draw()
-                    .export(std::path::Path::new(&path).join("menu.raw"))
-                    .unwrap();
-            }
-            assert_eq!(m.hit(55, 370), None);
-            assert_eq!(m.hit(55, 408), None);
-            m.can_copy = true;
-            m.reviewing = true;
-            m.rebuild();
-            for (y, id) in [
-                (84, 1),
-                (124, 8),
-                (202, 202),
-                (240, 203),
-                (278, 200),
-                (316, 201),
-                (370, 2),
-                (408, 3),
-                (446, 6),
-                (484, RECENT),
-            ] {
-                let index = m.hit(60, y).unwrap();
-                assert_eq!(m.items[index].id, id);
-            }
-            m.recent = true;
-            m.rebuild();
-            assert_eq!(m.items[1].id, 13);
-            assert_eq!(m.hit(45, 99), Some(1));
-        }
-    }
-}
+#[path = "../tests/unit/menu.rs"]
+mod tests;

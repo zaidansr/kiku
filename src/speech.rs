@@ -1,10 +1,13 @@
 //! Win64 ABI of whisper.cpp v1.8.7, include/whisper.h. No Python runtime.
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context as _, Result};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
+    mem::{offset_of, size_of},
     path::Path,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::*},
 };
 type Ptr = *mut c_void;
+type AbortCallback = unsafe extern "C" fn(*mut c_void) -> bool;
 #[repr(C)]
 struct Context {
     gpu: bool,
@@ -57,7 +60,10 @@ struct Params {
     best: i32,
     beam: i32,
     patience: f32,
-    callbacks: [Ptr; 10],
+    callbacks_before_abort: [Ptr; 6],
+    abort_callback: Option<AbortCallback>,
+    abort_callback_user_data: Ptr,
+    callbacks_after_abort: [Ptr; 2],
     rules: Ptr,
     n_rules: usize,
     start: usize,
@@ -65,6 +71,31 @@ struct Params {
     vad: bool,
     vad_path: Ptr,
     vad_params: [u32; 6],
+}
+const _: () = {
+    assert!(size_of::<Context>() == 48);
+    assert!(size_of::<Params>() == 304);
+    assert!(offset_of!(Params, audio_ctx) == 56);
+    assert!(offset_of!(Params, abort_callback) == 208);
+    assert!(offset_of!(Params, abort_callback_user_data) == 216);
+    assert!(offset_of!(Params, vad_params) == 280);
+};
+struct AbortState<'a> {
+    gen: &'a AtomicUsize,
+    expected: usize,
+    aborted: AtomicBool,
+}
+unsafe extern "C" fn should_abort(data: *mut c_void) -> bool {
+    if data.is_null() {
+        return false;
+    }
+    let state = &*(data as *const AbortState);
+    if state.gen.load(Acquire) != state.expected {
+        state.aborted.store(true, Release);
+        true
+    } else {
+        false
+    }
 }
 #[link(name = "whisper", kind = "raw-dylib")]
 extern "C" {
@@ -79,46 +110,329 @@ extern "C" {
     fn whisper_full_get_segment_no_speech_prob(ctx: Ptr, id: i32) -> f32;
     fn whisper_free(ctx: Ptr);
 }
-pub struct Model(Ptr, pub i32);
+pub struct Model(Option<Ptr>, pub i32, Vec<f32>, CString, Backend, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    // Default whisper.cpp init requesting GPU + flash attention; CPU-only DLLs
+    // accept the flag and run on CPU while keeping default performance.
+    Auto,
+    // Explicit CPU-only mode (use_gpu = false, flash = false).
+    Cpu,
+}
+enum DecodeOutcome<T> {
+    Ok(T),
+    Cancelled,
+    Failed(anyhow::Error),
+}
+const MAX_WHISPER_THREADS: usize = 16;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HardwareConfig {
+    threads: i32,
+    cpu_only: bool,
+}
+fn default_threads_for(available: usize) -> i32 {
+    if available <= 4 {
+        available.max(1) as i32
+    } else {
+        (available / 2).clamp(4, 8) as i32
+    }
+}
+fn parse_threads_override(raw: Option<&str>, available: usize) -> Option<i32> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parsed = text.parse::<usize>().ok()?;
+    if parsed == 0 {
+        return None;
+    }
+    let max_threads = available.clamp(1, MAX_WHISPER_THREADS);
+    Some(parsed.min(max_threads) as i32)
+}
+fn parse_cpu_only_override(raw: Option<&str>) -> bool {
+    let Some(text) = raw.map(str::trim) else {
+        return false;
+    };
+    text.eq_ignore_ascii_case("1")
+        || text.eq_ignore_ascii_case("true")
+        || text.eq_ignore_ascii_case("yes")
+        || text.eq_ignore_ascii_case("on")
+}
+fn resolve_hardware_config(
+    available: usize,
+    threads_env: Option<&str>,
+    cpu_only_env: Option<&str>,
+) -> HardwareConfig {
+    let threads = parse_threads_override(threads_env, available)
+        .unwrap_or_else(|| default_threads_for(available));
+    let cpu_only = parse_cpu_only_override(cpu_only_env);
+    HardwareConfig { threads, cpu_only }
+}
+fn is_cancelled(cancel: Option<(&AtomicUsize, usize)>) -> bool {
+    cancel.is_some_and(|(gen, expected)| gen.load(Acquire) != expected)
+}
+fn open_backend<H, Init, Warmup, Free>(
+    cpu_only: bool,
+    mut init: Init,
+    mut warmup: Warmup,
+    mut free: Free,
+) -> Result<(H, Backend)>
+where
+    Init: FnMut(bool) -> Option<H>,
+    Warmup: FnMut(&mut H) -> Result<()>,
+    Free: FnMut(H),
+{
+    let (mut handle, mut backend) = if cpu_only {
+        let h = init(false).ok_or_else(|| anyhow::anyhow!("CPU speech model init failed"))?;
+        (h, Backend::Cpu)
+    } else if let Some(h) = init(true) {
+        (h, Backend::Auto)
+    } else {
+        let h = init(false).ok_or_else(|| anyhow::anyhow!("CPU fallback speech model init failed"))?;
+        (h, Backend::Cpu)
+    };
+    if let Err(err) = warmup(&mut handle) {
+        free(handle);
+        if backend == Backend::Cpu {
+            return Err(err);
+        }
+        let mut cpu =
+            init(false).ok_or_else(|| anyhow::anyhow!("CPU fallback speech model init failed"))?;
+        if let Err(cpu_err) = warmup(&mut cpu) {
+            free(cpu);
+            return Err(cpu_err);
+        }
+        handle = cpu;
+        backend = Backend::Cpu;
+    }
+    Ok((handle, backend))
+}
+fn run_with_runtime_fallback<H, T, Run, Init, Free>(
+    handle: &mut Option<H>,
+    backend: &mut Backend,
+    cancel: Option<(&AtomicUsize, usize)>,
+    mut run: Run,
+    mut init_cpu: Init,
+    mut free: Free,
+) -> Result<Option<T>>
+where
+    Run: FnMut(&mut H) -> DecodeOutcome<T>,
+    Init: FnMut() -> Option<H>,
+    Free: FnMut(H),
+{
+    if is_cancelled(cancel) {
+        return Ok(None);
+    }
+    if handle.is_none() {
+        *backend = Backend::Cpu;
+        let Some(cpu) = init_cpu() else {
+            if is_cancelled(cancel) {
+                return Ok(None);
+            }
+            return Err(anyhow::anyhow!(
+                "Could not reload the speech model on CPU. Press Listen to try again, or restart Kiku."
+            ));
+        };
+        *handle = Some(cpu);
+        if is_cancelled(cancel) {
+            return Ok(None);
+        }
+    }
+    match run(handle.as_mut().unwrap()) {
+        DecodeOutcome::Ok(val) => Ok(Some(val)),
+        DecodeOutcome::Cancelled => Ok(None),
+        DecodeOutcome::Failed(err) => {
+            if is_cancelled(cancel) {
+                return Ok(None);
+            }
+            if *backend != Backend::Auto {
+                return Err(err);
+            }
+            if let Some(old) = handle.take() {
+                free(old);
+            }
+            *backend = Backend::Cpu;
+            let Some(cpu) = init_cpu() else {
+                if is_cancelled(cancel) {
+                    return Ok(None);
+                }
+                return Err(anyhow::anyhow!(
+                    "{err}. Could not reload the speech model on CPU. Press Listen to try again, or restart Kiku."
+                ));
+            };
+            *handle = Some(cpu);
+            if is_cancelled(cancel) {
+                return Ok(None);
+            }
+            match run(handle.as_mut().unwrap()) {
+                DecodeOutcome::Ok(val) => Ok(Some(val)),
+                DecodeOutcome::Cancelled => Ok(None),
+                DecodeOutcome::Failed(_) if is_cancelled(cancel) => Ok(None),
+                DecodeOutcome::Failed(cpu_err) => Err(cpu_err),
+            }
+        }
+    }
+}
+pub(crate) fn is_tentative(samples: &[f32]) -> bool {
+    samples.ends_with(&[0.; 1280])
+}
+pub struct Recognition {
+    pub text: String,
+    pub reused: bool,
+}
 #[derive(Default)]
 pub struct Draft {
     audio: Vec<f32>,
-    text: String,
+    text: Option<String>,
 }
 impl Draft {
     pub fn recognize(&mut self, m: &mut Model, samples: &[f32], end: bool) -> Result<String> {
+        Ok(self
+            .recognize_cancellable(m, samples, end, None)?
+            .map_or_else(String::new, |r| r.text))
+    }
+    pub fn recognize_cancellable(
+        &mut self,
+        m: &mut Model,
+        samples: &[f32],
+        end: bool,
+        cancel: Option<(&AtomicUsize, usize)>,
+    ) -> Result<Option<Recognition>> {
+        self.recognize_with(samples, end, cancel, |input, limit, abort| {
+            m.decode_draft(input, limit, abort)
+        })
+    }
+    pub(crate) fn recognize_with<F>(
+        &mut self,
+        samples: &[f32],
+        end: bool,
+        cancel: Option<(&AtomicUsize, usize)>,
+        decode: F,
+    ) -> Result<Option<Recognition>>
+    where
+        F: FnOnce(&[f32], i32, Option<(&AtomicUsize, usize)>) -> Result<Option<String>>,
+    {
         // A tentative draft was padded with silence.
         // Its transcript is reusable only if the voiced audio is unchanged.
-        if end && !self.text.is_empty() && self.audio == samples {
-            self.audio.clear();
-            return Ok(std::mem::take(&mut self.text));
+        if end && !self.audio.is_empty() && self.audio == samples {
+            if let Some(text) = self.text.take() {
+                self.audio.clear();
+                return Ok(Some(Recognition { text, reused: true }));
+            }
         }
-        let tentative = samples.ends_with(&[0.; 1280]);
-        let result = if end || tentative {
-            m.decode(samples, false)?
-        } else {
-            let limit = (8 + samples.len() / 1600).min(60) as i32;
-            m.limited(samples, false, 256, limit)?
-        };
         self.audio.clear();
-        if !end && tentative {
+        self.text = None;
+        let tentative = is_tentative(samples);
+        let limit = if end || tentative {
+            60
+        } else {
+            (8 + samples.len() / 1600).min(60) as i32
+        };
+        let abort = if end { None } else { cancel };
+        let Some(result) = decode(samples, limit, abort)? else {
+            return Ok(None);
+        };
+        if !end && tentative && !samples.is_empty() {
             self.audio.extend_from_slice(samples);
-            self.text.clone_from(&result);
+            self.text = Some(result.clone());
         }
-        Ok(result)
+        Ok(Some(Recognition {
+            text: result,
+            reused: false,
+        }))
     }
 }
 impl Drop for Model {
     fn drop(&mut self) {
-        unsafe { whisper_free(self.0) }
+        if let Some(ctx) = self.0.take() {
+            unsafe { whisper_free(ctx) }
+        }
     }
 }
+fn is_whisper_1_8_7(version: &str) -> bool {
+    version
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .any(|part| part == "1.8.7")
+}
 impl Model {
+    fn init(path: &CStr, request_gpu: bool) -> Option<Ptr> {
+        unsafe {
+            let mut c = whisper_context_default_params();
+            c.gpu = request_gpu;
+            c.flash = request_gpu;
+            let ctx = whisper_init_from_file_with_params(path.as_ptr(), c);
+            (!ctx.is_null()).then_some(ctx)
+        }
+    }
+    fn run_whisper(
+        ctx: Ptr,
+        threads: i32,
+        input: &[f32],
+        english: bool,
+        audio_ctx: i32,
+        limit: i32,
+        cancel: Option<(&AtomicUsize, usize)>,
+    ) -> DecodeOutcome<String> {
+        let abort_state = cancel.map(|(gen, expected)| AbortState {
+            gen,
+            expected,
+            aborted: AtomicBool::new(false),
+        });
+        if abort_state
+            .as_ref()
+            .is_some_and(|s| s.gen.load(Acquire) != s.expected)
+        {
+            return DecodeOutcome::Cancelled;
+        }
+        unsafe {
+            let mut p = whisper_full_default_params(0);
+            p.audio_ctx = audio_ctx;
+            p.threads = threads;
+            p.no_context = true;
+            p.single = true;
+            p.translate = english;
+            p.no_timestamps = true;
+            p.print = [false; 4];
+            p.language = c"ja".as_ptr();
+            p.increment = 0.;
+            p.best = 1;
+            p.max_tokens = limit;
+            p.suppress_nst = true;
+            if let Some(state) = &abort_state {
+                p.abort_callback = Some(should_abort);
+                p.abort_callback_user_data = std::ptr::from_ref(state).cast_mut().cast();
+            }
+            let rc = whisper_full(ctx, p, input.as_ptr(), input.len() as i32);
+            if abort_state
+                .as_ref()
+                .is_some_and(|s| s.aborted.load(Acquire) || s.gen.load(Acquire) != s.expected)
+            {
+                return DecodeOutcome::Cancelled;
+            }
+            if rc != 0 {
+                return DecodeOutcome::Failed(anyhow::anyhow!("Whisper inference failed"));
+            }
+            let mut text = String::new();
+            for i in 0..whisper_full_n_segments(ctx) {
+                // The short draft exhausted its budget. Keep the last
+                // visible words instead of showing a truncated decoder loop.
+                if limit < 60 && whisper_full_n_tokens(ctx, i) >= limit {
+                    return DecodeOutcome::Ok(String::new());
+                }
+                if whisper_full_get_segment_no_speech_prob(ctx, i) < 0.75 {
+                    text.push_str(
+                        &CStr::from_ptr(whisper_full_get_segment_text(ctx, i)).to_string_lossy(),
+                    );
+                }
+            }
+            DecodeOutcome::Ok(clean_transcript(text.trim()))
+        }
+    }
     pub fn open(dir: &Path) -> Result<Self> {
         unsafe {
             let version = CStr::from_ptr(whisper_version()).to_string_lossy();
             ensure!(
-                version.contains("1.8.7"),
+                is_whisper_1_8_7(&version),
                 "Expected Whisper 1.8.7, got {version}"
             );
             let testing = std::env::args().nth(1).as_deref() == Some("--test");
@@ -130,70 +444,88 @@ impl Model {
                 dir.join("ggml-small-q5_1.bin")
             };
             let path = CString::new(model.to_string_lossy().as_bytes())?;
-            let mut c = whisper_context_default_params();
-            c.gpu = true;
-            c.flash = true;
-            let mut ctx = whisper_init_from_file_with_params(path.as_ptr(), c);
-            if ctx.is_null() {
-                let mut c = whisper_context_default_params();
-                c.gpu = false;
-                ctx = whisper_init_from_file_with_params(path.as_ptr(), c);
-            }
-            ensure!(
-                !ctx.is_null(),
-                "Could not open the speech model in {}",
-                dir.display()
+            let available = std::thread::available_parallelism().map_or(4, usize::from);
+            let threads_env = std::env::var("KIKU_WHISPER_THREADS").ok();
+            let cpu_only_env = std::env::var("KIKU_WHISPER_CPU").ok();
+            let config = resolve_hardware_config(
+                available,
+                threads_env.as_deref(),
+                cpu_only_env.as_deref(),
             );
-            Ok(Self(ctx, 4))
+            let warmup_input = [0f32; 17760];
+            let mut warmup_fast = false;
+            let (ctx, backend) = open_backend(
+                config.cpu_only,
+                |gpu| Self::init(&path, gpu),
+                |ctx| {
+                    let started = std::time::Instant::now();
+                    match Self::run_whisper(*ctx, config.threads, &warmup_input, false, 256, 60, None) {
+                        DecodeOutcome::Ok(_) => {
+                            warmup_fast = started.elapsed() <= std::time::Duration::from_millis(150);
+                            Ok(())
+                        }
+                        DecodeOutcome::Cancelled => anyhow::bail!("Whisper warmup cancelled"),
+                        DecodeOutcome::Failed(err) => Err(err),
+                    }
+                },
+                |ctx| whisper_free(ctx),
+            )
+            .with_context(|| format!("Could not open the speech model in {}", dir.display()))?;
+            Ok(Self(Some(ctx), config.threads, Vec::new(), path, backend, warmup_fast))
         }
+    }
+    pub(crate) fn is_fast(&self) -> bool {
+        self.5
     }
     pub fn decode(&mut self, x: &[f32], english: bool) -> Result<String> {
         self.tuned(x, english, if english { 0 } else { 256 })
     }
     pub fn tuned(&mut self, x: &[f32], english: bool, ctx: i32) -> Result<String> {
-        self.limited(x, english, ctx, 60)
+        Ok(self.limited(x, english, ctx, 60, None)?.unwrap_or_default())
     }
-    fn limited(&mut self, x: &[f32], english: bool, ctx: i32, limit: i32) -> Result<String> {
-        unsafe {
-            let mut p = whisper_full_default_params(0);
-            p.audio_ctx = ctx;
-            p.threads = self.1;
-            p.no_context = true;
-            p.single = true;
-            p.translate = english;
-            p.no_timestamps = true;
-            p.print = [false; 4];
-            p.language = c"ja".as_ptr();
-            p.increment = 0.;
-            p.best = 1;
-            p.max_tokens = limit;
-            p.suppress_nst = true;
-            let mut input = x.to_vec();
-            let peak = input.iter().fold(0f32, |a, s| a.max(s.abs()));
-            if peak > 0. && peak < 0.1 {
-                let gain = (0.1 / peak).min(32.);
-                input.iter_mut().for_each(|s| *s *= gain);
-            }
-            input.resize(input.len().max(17760), 0.);
-            ensure!(
-                whisper_full(self.0, p, input.as_ptr(), input.len() as i32) == 0,
-                "Whisper inference failed"
-            );
-            let mut text = String::new();
-            for i in 0..whisper_full_n_segments(self.0) {
-                // The short draft exhausted its budget. Keep the last
-                // visible words instead of showing a truncated decoder loop.
-                if limit < 60 && whisper_full_n_tokens(self.0, i) >= limit {
-                    return Ok(String::new());
-                }
-                if whisper_full_get_segment_no_speech_prob(self.0, i) < 0.75 {
-                    text.push_str(
-                        &CStr::from_ptr(whisper_full_get_segment_text(self.0, i)).to_string_lossy(),
-                    );
-                }
-            }
-            Ok(clean_transcript(text.trim()))
+    pub(crate) fn decode_draft(
+        &mut self,
+        x: &[f32],
+        limit: i32,
+        cancel: Option<(&AtomicUsize, usize)>,
+    ) -> Result<Option<String>> {
+        self.limited(x, false, 256, limit, cancel)
+    }
+    fn limited(
+        &mut self,
+        x: &[f32],
+        english: bool,
+        ctx: i32,
+        limit: i32,
+        cancel: Option<(&AtomicUsize, usize)>,
+    ) -> Result<Option<String>> {
+        if is_cancelled(cancel) {
+            return Ok(None);
         }
+        let peak = x.iter().fold(0f32, |a, s| a.max(s.abs()));
+        let needs_gain = peak > 0. && peak < 0.1;
+        let input: &[f32] = if !needs_gain && x.len() >= 17760 {
+            x
+        } else {
+            self.2.clear();
+            self.2.extend_from_slice(x);
+            if needs_gain {
+                let gain = (0.1 / peak).min(32.);
+                self.2.iter_mut().for_each(|s| *s *= gain);
+            }
+            self.2.resize(self.2.len().max(17760), 0.);
+            &self.2
+        };
+        let threads = self.1;
+        let path = &self.3;
+        run_with_runtime_fallback(
+            &mut self.0,
+            &mut self.4,
+            cancel,
+            |handle| Self::run_whisper(*handle, threads, input, english, ctx, limit, cancel),
+            || Self::init(path, false),
+            |handle| unsafe { whisper_free(handle) },
+        )
     }
 }
 
@@ -243,3 +575,7 @@ fn repeated_speech() {
     assert_eq!(clean_transcript(&(long.repeat(2) + &partial)), long);
     assert_eq!(clean_transcript(&long.repeat(2)), long.repeat(2));
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/speech.rs"]
+mod tests;

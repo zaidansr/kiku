@@ -5,7 +5,8 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::VecDeque,
     mem::zeroed,
     path::PathBuf,
     ptr::{null, null_mut},
@@ -18,7 +19,262 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-thread_local! {static PRESSED:Cell<paint::Control>=const{Cell::new(paint::Control::None)};static CLICK:Cell<i32>=const{Cell::new(-1)}; static DRAG:Cell<Option<(i32,i32)>>=const{Cell::new(None)};}
+const FOCUS_ORDER: [paint::Control; 8] = [
+    paint::Control::Listen,
+    paint::Control::Record,
+    paint::Control::Visibility,
+    paint::Control::Smaller,
+    paint::Control::Bigger,
+    paint::Control::Options,
+    paint::Control::Bookmark,
+    paint::Control::Home,
+];
+const KEY_SHIFT_FLAG: u32 = 1 << 16;
+
+fn step_focus(current: paint::Control, delta: isize) -> paint::Control {
+    let len = FOCUS_ORDER.len() as isize;
+    match FOCUS_ORDER.iter().position(|&c| c == current) {
+        Some(i) => FOCUS_ORDER[(i as isize + delta).rem_euclid(len) as usize],
+        None if delta >= 0 => FOCUS_ORDER[0],
+        None => FOCUS_ORDER[FOCUS_ORDER.len() - 1],
+    }
+}
+
+fn control_center_x(control: paint::Control) -> Option<i32> {
+    match control {
+        paint::Control::Listen => Some(185),
+        paint::Control::Record => Some(280),
+        paint::Control::Visibility => Some(362),
+        paint::Control::Smaller => Some(405),
+        paint::Control::Bigger => Some(437),
+        paint::Control::Options => Some(475),
+        paint::Control::Bookmark => Some(515),
+        paint::Control::Home => Some(575),
+        paint::Control::Drag | paint::Control::None => None,
+    }
+}
+
+fn clamp_bar(work: RECT, x: i32, y: i32) -> (i32, i32) {
+    let (bar_w, bar_h) = paint::bar_size(work.right - work.left);
+    let max_x = (work.right - bar_w).max(work.left);
+    let max_y = (work.bottom - bar_h).max(work.top);
+    (x.clamp(work.left, max_x), y.clamp(work.top, max_y))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverlayLayout {
+    active_width: i32,
+    x: i32,
+    sub_y: Option<i32>,
+    sub_max_h: i32,
+    hist_y: Option<i32>,
+    hist_h: i32,
+    above: bool,
+}
+
+fn max_live_height(work: RECT, by: i32) -> i32 {
+    const GAP: i32 = 8;
+    const EDGE: i32 = 12;
+    let bar_h = paint::bar_size(work.right - work.left).1;
+    let below = ((work.bottom - EDGE) - (by + bar_h + GAP)).max(0);
+    let above = ((by - GAP) - (work.top + EDGE)).max(0);
+    below.max(above)
+}
+
+fn overlay_layout(
+    work: RECT,
+    bx: i32,
+    by: i32,
+    live_h: i32,
+    live_slot_h: i32,
+    has_live: bool,
+    show_history: bool,
+) -> OverlayLayout {
+    const GAP: i32 = 8;
+    const HIST_GAP: i32 = 16;
+    const EDGE: i32 = 12;
+    const MIN_HIST: i32 = 90;
+    let work_w = (work.right - work.left).max(1);
+    let (_, bar_h) = paint::bar_size(work_w);
+    let active_width = WIDTH.min(work_w);
+    let x = bx.clamp(work.left, (work.right - active_width).max(work.left));
+    let below_top = by + bar_h + GAP;
+    let below_space = ((work.bottom - EDGE) - below_top).max(0);
+    let above_top = work.top + EDGE;
+    let above_bottom = by - GAP;
+    let above_space = (above_bottom - above_top).max(0);
+    let slot = live_slot_h.max(live_h).max(0);
+    let above = if has_live {
+        slot > below_space && above_space > below_space
+    } else {
+        below_space < MIN_HIST && above_space > below_space
+    };
+    if has_live {
+        let side_space = if above { above_space } else { below_space };
+        if side_space <= 0 {
+            return OverlayLayout {
+                active_width,
+                x,
+                sub_y: None,
+                sub_max_h: 0,
+                hist_y: None,
+                hist_h: 0,
+                above,
+            };
+        }
+        let vis_slot = slot.min(side_space);
+        if above {
+            let sub_y = above_bottom - vis_slot;
+            let hist_space = (sub_y - HIST_GAP) - above_top;
+            let (hist_y, hist_h) = if show_history && hist_space >= MIN_HIST {
+                (Some(above_top), hist_space)
+            } else {
+                (None, 0)
+            };
+            OverlayLayout {
+                active_width,
+                x,
+                sub_y: Some(sub_y),
+                sub_max_h: side_space,
+                hist_y,
+                hist_h,
+                above: true,
+            }
+        } else {
+            let sub_y = below_top;
+            let hist_top = sub_y + vis_slot + HIST_GAP;
+            let hist_space = (work.bottom - EDGE) - hist_top;
+            let (hist_y, hist_h) = if show_history && hist_space >= MIN_HIST {
+                (Some(hist_top), hist_space)
+            } else {
+                (None, 0)
+            };
+            OverlayLayout {
+                active_width,
+                x,
+                sub_y: Some(sub_y),
+                sub_max_h: side_space,
+                hist_y,
+                hist_h,
+                above: false,
+            }
+        }
+    } else {
+        let (hist_y, hist_h) = if !show_history {
+            (None, 0)
+        } else if above && above_space >= MIN_HIST {
+            (Some(above_top), above_space)
+        } else if !above && below_space >= MIN_HIST {
+            (Some(below_top), below_space)
+        } else {
+            (None, 0)
+        };
+        OverlayLayout {
+            active_width,
+            x,
+            sub_y: None,
+            sub_max_h: 0,
+            hist_y,
+            hist_h,
+            above,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyOutcome {
+    click: Option<i32>,
+    dirty: bool,
+    close_menu: bool,
+}
+
+fn process_key_queue(queue: &mut VecDeque<u32>, focused: &mut paint::Control) -> KeyOutcome {
+    let mut out = KeyOutcome {
+        click: None,
+        dirty: false,
+        close_menu: false,
+    };
+    while let Some(key) = queue.pop_front() {
+        let vk = (key & 0xffff) as u16;
+        let shift = (key & KEY_SHIFT_FLAG) != 0;
+        match vk {
+            VK_TAB => {
+                *focused = step_focus(*focused, if shift { -1 } else { 1 });
+                out.dirty = true;
+            }
+            VK_RIGHT => {
+                *focused = step_focus(*focused, 1);
+                out.dirty = true;
+            }
+            VK_LEFT => {
+                *focused = step_focus(*focused, -1);
+                out.dirty = true;
+            }
+            VK_HOME => {
+                *focused = FOCUS_ORDER[0];
+                out.dirty = true;
+            }
+            VK_END => {
+                *focused = FOCUS_ORDER[FOCUS_ORDER.len() - 1];
+                out.dirty = true;
+            }
+            VK_RETURN | VK_SPACE => {
+                if *focused == paint::Control::None {
+                    *focused = paint::Control::Listen;
+                    out.dirty = true;
+                } else if let Some(cx) = control_center_x(*focused) {
+                    out.click = Some(cx);
+                    break;
+                }
+            }
+            VK_OEM_PLUS | VK_ADD => {
+                out.click = control_center_x(paint::Control::Bigger);
+                break;
+            }
+            VK_OEM_MINUS | VK_SUBTRACT => {
+                out.click = control_center_x(paint::Control::Smaller);
+                break;
+            }
+            VK_ESCAPE => {
+                out.close_menu = true;
+                if *focused != paint::Control::None {
+                    *focused = paint::Control::None;
+                    out.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+thread_local! {
+    static PRESSED: Cell<paint::Control> = const { Cell::new(paint::Control::None) };
+    static CLICK: Cell<i32> = const { Cell::new(-1) };
+    static DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static KEY_EVENTS: RefCell<VecDeque<u32>> = const { RefCell::new(VecDeque::new()) };
+    static BAR_FOCUSED: Cell<bool> = const { Cell::new(false) };
+    static CLEAR_FOCUS: Cell<bool> = const { Cell::new(false) };
+    static BAR_WIDTH: Cell<i32> = const { Cell::new(WIDTH) };
+}
+
+unsafe fn active_bar_width(hwnd: HWND) -> i32 {
+    if !hwnd.is_null() {
+        let mut r = zeroed();
+        if GetWindowRect(hwnd, &mut r) != 0 && r.right > r.left {
+            return r.right - r.left;
+        }
+    }
+    BAR_WIDTH.get()
+}
+
+fn clear_key_events() {
+    KEY_EVENTS.with_borrow_mut(VecDeque::clear);
+}
+
+fn has_pending_keys() -> bool {
+    KEY_EVENTS.with_borrow(|q| !q.is_empty())
+}
 // Arrange a wake-up on exit so idle windows need no hover polling.
 pub unsafe fn track_exit(hwnd: HWND) {
     let mut event = TRACKMOUSEEVENT {
@@ -35,8 +291,11 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     match msg {
         WM_LBUTTONDOWN => {
             SetCapture(hwnd);
-            PRESSED.set(paint::control(x));
-            if paint::control(x) == paint::Control::Drag {
+            CLEAR_FOCUS.set(true);
+            clear_key_events();
+            let hit = paint::control_at(active_bar_width(hwnd), x, y);
+            PRESSED.set(hit);
+            if hit == paint::Control::Drag {
                 DRAG.set(Some((x, y)))
             }
             0
@@ -46,11 +305,23 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             if let Some((dx, dy)) = DRAG.get() {
                 let mut r = zeroed();
                 GetWindowRect(hwnd, &mut r);
+                let bw = (r.right - r.left).max(1);
+                let bh = (r.bottom - r.top).max(1);
+                let mut nx = r.left + x - dx;
+                let mut ny = r.top + y - dy;
+                let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if vw > 0 && vh > 0 {
+                    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    nx = nx.clamp(vx, (vx + vw - bw).max(vx));
+                    ny = ny.clamp(vy, (vy + vh - bh).max(vy));
+                }
                 SetWindowPos(
                     hwnd,
                     null_mut(),
-                    r.left + x - dx,
-                    r.top + y - dy,
+                    nx,
+                    ny,
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -60,24 +331,91 @@ unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             DRAG.set(None);
+            clear_key_events();
             let pressed = PRESSED.replace(paint::Control::None);
             if msg == WM_LBUTTONUP {
-                if pressed != paint::Control::Drag
+                if pressed == paint::Control::Drag && !hwnd.is_null() {
+                    let mut r = zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    let (cx, cy) = clamp_bar(area(hwnd), r.left, r.top);
+                    if cx != r.left || cy != r.top {
+                        SetWindowPos(
+                            hwnd,
+                            null_mut(),
+                            cx,
+                            cy,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                } else if pressed != paint::Control::Drag
                     && pressed != paint::Control::None
-                    && pressed == paint::control(x)
-                    && (0..paint::BAR_HEIGHT).contains(&y)
+                    && pressed == paint::control_at(active_bar_width(hwnd), x, y)
                 {
-                    CLICK.set(x)
+                    if let Some(cx) = control_center_x(pressed) {
+                        CLICK.set(cx);
+                    }
                 }
                 ReleaseCapture();
             }
             0
         }
+        WM_SETFOCUS => {
+            BAR_FOCUSED.set(true);
+            0
+        }
+        WM_KILLFOCUS => {
+            BAR_FOCUSED.set(false);
+            CLEAR_FOCUS.set(true);
+            clear_key_events();
+            0
+        }
+        WM_KEYDOWN => {
+            let vk = w as u32;
+            let handled = BAR_FOCUSED.get()
+                && matches!(
+                    vk as u16,
+                    VK_TAB
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_HOME
+                        | VK_END
+                        | VK_RETURN
+                        | VK_SPACE
+                        | VK_ESCAPE
+                        | VK_OEM_PLUS
+                        | VK_ADD
+                        | VK_OEM_MINUS
+                        | VK_SUBTRACT
+                );
+            if handled {
+                let repeat = (l & (1 << 30)) != 0;
+                if !repeat || !matches!(vk as u16, VK_RETURN | VK_SPACE) {
+                    let shift = if (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 {
+                        KEY_SHIFT_FLAG
+                    } else {
+                        0
+                    };
+                    KEY_EVENTS.with_borrow_mut(|queue| {
+                        if queue.len() < 32 {
+                            queue.push_back(vk | shift);
+                        }
+                    });
+                }
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+        }
         WM_RBUTTONUP => {
+            CLEAR_FOCUS.set(true);
+            clear_key_events();
             CLICK.set(475);
             0
         }
         WM_CLOSE => {
+            clear_key_events();
             CLICK.set(575);
             0
         }
@@ -117,6 +455,65 @@ unsafe fn clipboard(bar: HWND, s: &str) {
 type Row = (String, String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CaptionId(usize, Instant);
+const MAX_PENDING_CLIPS: usize = crate::live::MAX_TRANSLATE_FINALS + 8;
+#[derive(Default)]
+struct PendingClips {
+    entries: VecDeque<(CaptionId, usize)>,
+}
+impl PendingClips {
+    fn track(&mut self, key: CaptionId, index: usize, english_enabled: bool, immediate: bool) {
+        if !english_enabled || immediate {
+            return;
+        }
+        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            *existing = index;
+            return;
+        }
+        if self.entries.len() >= MAX_PENDING_CLIPS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, index));
+    }
+    fn drop_key(&mut self, key: CaptionId) -> bool {
+        let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) else {
+            return false;
+        };
+        self.entries.remove(pos);
+        true
+    }
+    fn take(&mut self, key: CaptionId) -> Option<usize> {
+        let mut found = None;
+        self.entries.retain(|&(k, idx)| {
+            if k == key {
+                found = Some(idx);
+                false
+            } else {
+                !(k.0 == key.0 && k.1 < key.1)
+            }
+        });
+        found
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+fn event_for_active_session(active: usize, event: &Event) -> bool {
+    match *event {
+        Event::Ready => true,
+        Event::Error(n, _) => n == 0 || (active != 0 && n == active),
+        Event::Skipped(n, _)
+        | Event::Level(n, _)
+        | Event::Caption(n, ..)
+        | Event::Preview(n, ..)
+        | Event::English(n, ..)
+        | Event::TranslationUnavailable(n)
+        | Event::TranslationDropped(n, _) => active != 0 && n == active,
+    }
+}
 #[derive(Clone, Default)]
 struct History {
     rows: Vec<Row>,
@@ -174,6 +571,117 @@ fn repeated_lines_keep_their_identity() {
     assert_eq!(menu[0].1, "Sure.");
     assert_eq!(menu[1].1, "");
     assert_eq!(h.len(), 100);
+}
+#[test]
+fn error_stop_blocks_following_queued_session_events() {
+    let now = Instant::now();
+    let timing = || crate::live::Timing {
+        audio: Vec::new(),
+        due: now,
+        queued: now,
+        started: now,
+        decoded: now,
+    };
+    let batch = vec![
+        Event::Error(1, "capture failed".into()),
+        Event::Caption(1, "はい".into(), true, None, timing()),
+        Event::English(1, "はい".into(), "Yes.".into(), now),
+        Event::Preview(1, "はい".into(), "Yes".into(), now),
+        Event::TranslationUnavailable(1),
+        Event::TranslationDropped(1, now),
+        Event::Skipped(1, 2),
+        Event::Level(1, 0.5),
+        Event::Error(1, "duplicate".into()),
+        Event::Ready,
+        Event::Error(0, "load failed".into()),
+    ];
+    let mut active = 1usize;
+    let mut dispatched = Vec::new();
+    for event in batch {
+        if !event_for_active_session(active, &event) {
+            continue;
+        }
+        match event {
+            Event::Error(n, msg) => {
+                active = 0;
+                dispatched.push(format!("error:{n}:{msg}"));
+            }
+            Event::Ready => dispatched.push("ready".into()),
+            Event::Caption(..) => dispatched.push("caption".into()),
+            Event::English(..) => dispatched.push("english".into()),
+            Event::Preview(..) => dispatched.push("preview".into()),
+            Event::TranslationUnavailable(_) => dispatched.push("unavailable".into()),
+            Event::TranslationDropped(..) => dispatched.push("dropped".into()),
+            Event::Skipped(..) => dispatched.push("skipped".into()),
+            Event::Level(..) => dispatched.push("level".into()),
+        }
+    }
+    assert_eq!(
+        dispatched,
+        vec![
+            "error:1:capture failed",
+            "ready",
+            "error:0:load failed",
+        ]
+    );
+    assert!(!event_for_active_session(0, &Event::Caption(0, "x".into(), true, None, timing())));
+    assert!(!event_for_active_session(0, &Event::English(0, "x".into(), "y".into(), now)));
+    assert!(!event_for_active_session(2, &Event::Caption(1, "x".into(), true, None, timing())));
+    assert!(event_for_active_session(2, &Event::Caption(2, "x".into(), true, None, timing())));
+}
+#[test]
+fn pending_clips_bounded_cleanup_overload_and_repeated_identity() {
+    let base = Instant::now();
+    let key = |session: usize, idx: usize| CaptionId(session, base + Duration::from_millis(idx as u64));
+    let mut clips = PendingClips::default();
+
+    // English disabled and immediate translations are never tracked.
+    clips.track(key(1, 0), 0, false, false);
+    clips.track(key(1, 1), 1, true, true);
+    assert_eq!(clips.len(), 0);
+
+    // Repeated identical Japanese captions keep distinct identity via exact CaptionId.
+    clips.track(key(1, 10), 10, true, false);
+    clips.track(key(1, 11), 11, true, false);
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips.take(key(1, 10)), Some(10));
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips.take(key(1, 11)), Some(11));
+    assert_eq!(clips.len(), 0);
+
+    // Overload: job #0 is in-flight while #1..=#40 arrive and #1..=#16 are evicted.
+    clips.track(key(1, 0), 0, true, false);
+    for i in 1..=crate::live::MAX_TRANSLATE_FINALS {
+        clips.track(key(1, i), i, true, false);
+    }
+    assert_eq!(clips.len(), crate::live::MAX_TRANSLATE_FINALS + 1);
+    for i in (crate::live::MAX_TRANSLATE_FINALS + 1)..=40 {
+        clips.track(key(1, i), i, true, false);
+        assert!(clips.drop_key(key(1, i - crate::live::MAX_TRANSLATE_FINALS)));
+        assert_eq!(clips.len(), crate::live::MAX_TRANSLATE_FINALS + 1);
+    }
+    // Legitimate in-flight job #0 is preserved and resolves on delayed English arrival.
+    assert_eq!(clips.take(key(1, 0)), Some(0));
+    // Evicted jobs #1..=#16 are gone; surviving #17..=#40 still resolve accurately.
+    assert_eq!(clips.take(key(1, 1)), None);
+    for i in 17..=40 {
+        assert_eq!(clips.take(key(1, i)), Some(i));
+    }
+    assert_eq!(clips.len(), 0);
+
+    // Older orphaned entries in the same session are pruned when a later English arrives,
+    // without touching a different session, and hard cap bounds unmatched inserts.
+    clips.track(key(1, 50), 50, true, false);
+    clips.track(key(1, 51), 51, true, false);
+    assert_eq!(clips.take(key(1, 51)), Some(51));
+    assert_eq!(clips.len(), 0);
+
+    for i in 0..(MAX_PENDING_CLIPS + 20) {
+        clips.track(key(2, i), i, true, false);
+    }
+    assert_eq!(clips.len(), MAX_PENDING_CLIPS);
+    clips.clear();
+    assert_eq!(clips.len(), 0);
 }
 #[derive(Default)]
 struct UpdateTimes(std::collections::VecDeque<Duration>);
@@ -347,16 +855,20 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut shortcut = None;
     let mut bar_hidden = false;
     let screen = area(bar);
-    let mut bx = (screen.right + screen.left - WIDTH) / 2;
-    let mut by = screen.top + 24;
+    let mut last_work = (screen.left, screen.top, screen.right, screen.bottom);
+    let mut bar_width = paint::bar_width(screen.right - screen.left);
+    BAR_WIDTH.set(bar_width);
+    let (init_w, init_h) = paint::bar_size(screen.right - screen.left);
+    let (mut bx, mut by) =
+        clamp_bar(screen, (screen.right + screen.left - init_w) / 2, screen.top + 24);
     SetWindowPos(
         bar,
         null_mut(),
         bx,
         by,
-        0,
-        0,
-        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        init_w,
+        init_h,
+        SWP_NOZORDER | SWP_NOACTIVATE,
     );
     let mut live = Live::idle();
     let mut engine = EngineState::Cold;
@@ -396,7 +908,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     if overlay {
         shortcut = register_shortcut();
     }
-    let mut clip_indices = std::collections::HashMap::new();
+    let mut clip_indices = PendingClips::default();
     let mut pending_stars = std::collections::HashMap::<String, CaptionId>::new();
     let mut shown_id: Option<CaptionId> = None;
     let mut draft = false;
@@ -417,6 +929,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     let mut library = crate::transcripts::Library::new()?;
     let mut menu = crate::menu::Menu::new()?;
     let mut hover = Control::None;
+    let mut focused = Control::None;
     let mut menu_history = History::default();
     let mut bookmarks = crate::transcripts::Bookmarks::default();
     let mut bookmark_state = None;
@@ -437,6 +950,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 if bar_hidden {
                     menu.close();
                     ShowWindow(bar, SW_HIDE);
+                    focused = Control::None;
+                    clear_key_events();
                 }
                 dirty = true;
                 continue;
@@ -449,19 +964,38 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             error(&format!("Transcript recording stopped. {e}"));
         }
         // Use the caption visible at click time, before consuming newer recognition results.
-        let click = CLICK.replace(-1);
+        let mut click = CLICK.replace(-1);
+        if CLEAR_FOCUS.replace(false) && focused != Control::None {
+            focused = Control::None;
+            dirty = true;
+        }
+        if overlay && !bar_hidden && click < 0 {
+            let key_out = KEY_EVENTS.with_borrow_mut(|q| process_key_queue(q, &mut focused));
+            if key_out.close_menu {
+                menu.close();
+            }
+            if let Some(cx) = key_out.click {
+                click = cx;
+            }
+            dirty |= key_out.dirty;
+        } else {
+            clear_key_events();
+        }
         let clicked_id = review_id.or(shown_id);
         let mut clicked_row = (paint::control(click) == Control::Bookmark)
             .then(|| review.as_ref().unwrap_or(&shown).clone());
-        let id = live.id();
         for event in live.events.try_iter() {
+            if !event_for_active_session(live.id(), &event) {
+                continue;
+            }
             match event {
                 Event::Ready => {
                     engine = EngineState::Ready;
                     dirty = true;
                 }
-                Event::Error(n, s) if n == 0 || n == id => {
+                Event::Error(n, s) => {
                     live.stop();
+                    clip_indices.clear();
                     level = 0.;
                     finish(&mut recorder);
                     menu.close();
@@ -473,17 +1007,17 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     }
                     dirty = true;
                 }
-                Event::Skipped(n, count) if n == live.id() => {
+                Event::Skipped(_, count) => {
                     notice = Some((Instant::now(), format!("{count} skipped")));
                     dirty = true;
                 }
-                Event::Level(n, v) if n != 0 && n == live.id() => {
+                Event::Level(_, v) => {
                     if (v - level).abs() > 0.04 {
                         level = v;
                         dirty = true;
                     }
                 }
-                Event::Caption(n, s, end, immediate, timing) if n == id => {
+                Event::Caption(n, s, end, immediate, timing) => {
                     if confirmed && !end {
                         continue;
                     }
@@ -494,7 +1028,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         changed |= review.is_none();
                         shown = (s, String::new());
                     }
-                    draft = !end;
+                    let next_draft = !end;
+                    if draft != next_draft {
+                        changed |= review.is_none();
+                    }
+                    draft = next_draft;
+                    let has_immediate = immediate.is_some();
                     if let Some(en) = immediate {
                         changed |= review.is_none() && shown.1 != en;
                         shown.1 = en;
@@ -511,7 +1050,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         if study.record {
                             match study.archive.record(&shown, &timing.audio) {
                                 Ok(index) => {
-                                    clip_indices.insert(key, index);
+                                    clip_indices.track(key, index, live.translate(), has_immediate);
                                 }
                                 Err(e) => {
                                     study.record = false;
@@ -525,7 +1064,6 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 }
                 Event::Preview(n, source, s, due)
                     if !confirmed
-                        && n == id
                         && live.translate()
                         && draft
                         && shown_id == Some(CaptionId(n, due))
@@ -534,7 +1072,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     changed |= review.is_none() && shown.1 != s;
                     shown.1 = s;
                 }
-                Event::English(n, source, s, due) if n == id => {
+                Event::English(n, source, s, due) => {
                     let key = CaptionId(n, due);
                     if let Some(row) = clicked_row
                         .as_mut()
@@ -555,9 +1093,10 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             error(&format!("Transcript recording stopped. {e}"));
                         }
                     }
-                    if let Some(index) = clip_indices.remove(&key) {
+                    if let Some(index) = clip_indices.take(key) {
                         if let Err(e) = study.archive.translate(index, &s) {
                             study.record = false;
+                            clip_indices.clear();
                             dirty = true;
                             error(&format!("Audio saving stopped. {e}"))
                         }
@@ -573,8 +1112,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     changed |= history.update(key, &s);
                     menu_history.update(key, &s);
                 }
-                Event::TranslationUnavailable(n) if n == id && live.translate() => {
+                Event::TranslationDropped(n, due) => {
+                    clip_indices.drop_key(CaptionId(n, due));
+                }
+                Event::TranslationUnavailable(_) if live.translate() => {
                     live.flip();
+                    clip_indices.clear();
                     dirty = true;
                     changed = true;
                     error("English translation is unavailable. Keep the translator folder beside the app folder. Japanese captions will continue.");
@@ -609,7 +1152,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             }
             match hit {
                 Control::Listen if engine == EngineState::Failed => {
-                    engine.prepare(&mut live, || Live::new(dir.clone()));
+                    if engine.prepare(&mut live, || Live::new(dir.clone())) {
+                        live.set_confirmed_only(confirmed);
+                    }
                 }
                 Control::Listen | Control::Record if engine == EngineState::Ready => {
                     notice = None;
@@ -645,6 +1190,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         last = None;
                     } else if hit == Control::Listen {
                         live.stop();
+                        clip_indices.clear();
                         level = 0.;
                     }
                 }
@@ -668,6 +1214,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     match selected.unwrap_or(0) {
                         8 => {
                             confirmed = !confirmed;
+                            live.set_confirmed_only(confirmed);
                             if confirmed {
                                 shown_id = history.last_id();
                                 draft = false;
@@ -678,7 +1225,12 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             bar_hidden = true;
                             ShowWindow(bar, SW_HIDE);
                         }
-                        1 => live.flip(),
+                        1 => {
+                            live.flip();
+                            if !live.translate() {
+                                clip_indices.clear();
+                            }
+                        }
                         2 => {
                             let row = review.as_ref().unwrap_or(&shown);
                             if row.0.is_empty() {
@@ -713,8 +1265,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             finish(&mut recorder);
                             menu.close();
                             live.stop();
+                            clip_indices.clear();
                             level = 0.;
                             overlay = false;
+                            focused = Control::None;
+                            clear_key_events();
                             if shortcut.take().is_some() {
                                 UnregisterHotKey(bar, 1);
                             }
@@ -765,6 +1320,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             Action::Quit => break 'outer,
             Action::Launch => {
                 if engine.prepare(&mut live, || Live::new(dir.clone())) {
+                    live.set_confirmed_only(confirmed);
                     paint::LiveCaption::warm(&reader);
                 }
                 if let Err(e) = bookmarks.refresh() {
@@ -774,6 +1330,8 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 overlay = true;
                 shortcut = register_shortcut();
                 bar_hidden = false;
+                focused = Control::None;
+                clear_key_events();
                 dirty = true;
                 hide = false;
                 review = None;
@@ -793,10 +1351,13 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 finish(&mut recorder);
                 menu.close();
                 overlay = false;
+                focused = Control::None;
+                clear_key_events();
                 if shortcut.take().is_some() {
                     UnregisterHotKey(bar, 1);
                 }
                 live.stop();
+                clip_indices.clear();
                 level = 0.;
                 for h in [bar, sub, recent] {
                     ShowWindow(h, SW_HIDE);
@@ -825,11 +1386,41 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         }
         let mut rect = zeroed();
         GetWindowRect(bar, &mut rect);
+        let work = area(bar);
+        let work_key = (work.left, work.top, work.right, work.bottom);
+        let next_bar_width = paint::bar_width(work.right - work.left);
+        if next_bar_width != bar_width {
+            bar_width = next_bar_width;
+            BAR_WIDTH.set(bar_width);
+            menu.close();
+            dirty = true;
+            changed = true;
+        }
+        if work_key != last_work {
+            last_work = work_key;
+            changed = true;
+        }
+        if DRAG.get().is_none() {
+            let (cx, cy) = clamp_bar(work, rect.left, rect.top);
+            if cx != rect.left || cy != rect.top {
+                rect.left = cx;
+                rect.top = cy;
+                SetWindowPos(
+                    bar,
+                    null_mut(),
+                    cx,
+                    cy,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                );
+            }
+        }
         let moved = rect.left != bx || rect.top != by;
         let mut cursor = zeroed();
         GetCursorPos(&mut cursor);
         let next = if !bar_hidden && WindowFromPoint(cursor) == bar {
-            paint::control(cursor.x - rect.left)
+            paint::control_at(bar_width, cursor.x - rect.left, cursor.y - rect.top)
         } else {
             Control::None
         };
@@ -863,7 +1454,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 "Warming up…"
             } else if let Some((_, label)) = &notice {
                 label.as_str()
-            } else if hover == Control::Bookmark {
+            } else if hover == Control::Bookmark || focused == Control::Bookmark {
                 match bookmark_state {
                     Some(true) => "Unstar",
                     Some(false) => "Bookmark",
@@ -883,16 +1474,18 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 "Ready"
             };
             player_bar
-                .render(
+                .render_width(
                     state,
                     paint::BarStyle {
                         live: live.id() != 0,
                         hide,
                         recording: recorder.active().then(|| recorder.count()),
                         hover,
+                        focus: focused,
                         bookmark: bookmark_state,
                     },
                     level,
+                    bar_width,
                 )
                 .show(bar, bx, by);
             dirty = false;
@@ -903,30 +1496,44 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             if !hide && review.is_none() {
                 sidebar.archive(&mut current_cache, history.last(), &row.0);
             }
-            let active_width = WIDTH.min(r.right - r.left);
-            let x = bx.clamp(r.left, r.right - active_width);
-            let mut top = by + paint::BAR_HEIGHT + 8;
-            let bottom = r.bottom - 12;
-            if hide || row.0.is_empty() {
-                ShowWindow(sub, SW_HIDE);
-                current_cache = paint::LiveCaption::default();
-            } else {
-                let en = if live.translate() { row.1.as_str() } else { "" };
-                let (image, height) = current_cache.render(&reader, &row.0, en, active_width, size);
-                let y = by.min((r.bottom - 70 - height).max(r.top)).max(r.top);
-                if y != by {
-                    by = y;
-                    SetWindowPos(
-                        bar,
-                        null_mut(),
-                        bx,
-                        by,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-                    );
+            let active_width = WIDTH.min((r.right - r.left).max(1));
+            let has_live = !hide && !row.0.is_empty();
+            let en = if live.translate() { row.1.as_str() } else { "" };
+            let mut live_h = 0;
+            let mut live_slot_h = 0;
+            let mut render_size = size;
+            if has_live {
+                let max_live_h = max_live_height(r, by);
+                (render_size, live_h, live_slot_h) = current_cache.fit_size(
+                    &reader,
+                    &row.0,
+                    en,
+                    live.translate(),
+                    active_width,
+                    size,
+                    max_live_h,
+                );
+            }
+            let layout = overlay_layout(
+                r,
+                bx,
+                by,
+                live_h,
+                live_slot_h,
+                has_live,
+                !hide && review.is_none(),
+            );
+            if let Some(sub_y) = layout.sub_y {
+                let (image, _) =
+                    current_cache.render(&reader, &row.0, en, layout.active_width, render_size);
+                let alpha = if draft && review.is_none() { 218 } else { 255 };
+                if image.height() > layout.sub_max_h {
+                    image
+                        .crop_bounded(layout.sub_max_h)
+                        .show_alpha(sub, layout.x, sub_y, alpha);
+                } else {
+                    image.show_alpha(sub, layout.x, sub_y, alpha);
                 }
-                image.show(sub, x, by + paint::BAR_HEIGHT + 8);
                 // Count only changed Japanese text actually sent to the live
                 // window. Exclude menu interactions, review and hidden lines.
                 if review.is_none() && click < 0 {
@@ -934,34 +1541,54 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         times.record(input.elapsed());
                     }
                 }
-                top = by + paint::BAR_HEIGHT + 8 + height + 16;
+            } else {
+                ShowWindow(sub, SW_HIDE);
+                current_cache = paint::LiveCaption::default();
             }
-            let mut rows: Vec<_> = history
-                .iter()
-                .rev()
-                .skip(usize::from(
-                    shown_id.is_some() && shown_id == history.last_id(),
-                ))
-                .take(((bottom - top).max(0) / 90 + 1) as usize)
-                .cloned()
-                .collect();
-            rows.reverse();
-            if !live.translate() {
-                for row in &mut rows {
-                    row.1.clear()
+            if let Some(hist_y) = layout.hist_y {
+                let skip = usize::from(shown_id.is_some() && shown_id == history.last_id());
+                let limit = (layout.hist_h / 90 + 1) as usize;
+                let mut rows: Vec<_> = history
+                    .iter()
+                    .rev()
+                    .skip(skip)
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                rows.reverse();
+                if !live.translate() {
+                    for row in &mut rows {
+                        row.1.clear();
+                    }
                 }
-            }
-            if hide || review.is_some() || rows.is_empty() || bottom - top < 90 {
+                if rows.is_empty() {
+                    ShowWindow(recent, SW_HIDE);
+                    history_cache = None;
+                } else {
+                    let content_key = (rows, layout.active_width, layout.hist_h, size);
+                    let need_render = history_cache
+                        .as_ref()
+                        .is_none_or(|(key, _, _): &(_, paint::Canvas, (i32, i32))| *key != content_key);
+                    if need_render {
+                        let canvas = sidebar.render(
+                            &reader,
+                            &content_key.0,
+                            layout.active_width,
+                            layout.hist_h,
+                            size,
+                        );
+                        canvas.show(recent, layout.x, hist_y);
+                        history_cache = Some((content_key, canvas, (layout.x, hist_y)));
+                    } else if let Some((_, canvas, pos)) = history_cache.as_mut() {
+                        if *pos != (layout.x, hist_y) {
+                            canvas.show(recent, layout.x, hist_y);
+                            *pos = (layout.x, hist_y);
+                        }
+                    }
+                }
+            } else {
                 ShowWindow(recent, SW_HIDE);
                 history_cache = None;
-            } else {
-                let key = (rows, x, top, active_width, bottom - top, size);
-                if history_cache.as_ref() != Some(&key) {
-                    sidebar
-                        .render(&reader, &key.0, active_width, bottom - top, size)
-                        .show(recent, x, top);
-                    history_cache = Some(key);
-                }
             }
             changed = false;
             if report_layout {
@@ -1000,7 +1627,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
         if overlay_redrawn {
             menu.raise_if_open();
         }
-        if !changed {
+        if !changed && !has_pending_keys() {
             live.wait_input(overlay_timeout(
                 Instant::now(),
                 last,
@@ -1043,6 +1670,7 @@ fn overlay_deadlines() {
 #[test]
 fn toolbar_pointer_dispatch() {
     unsafe {
+        BAR_WIDTH.set(WIDTH);
         for x in [185, 280, 362, 405, 437, 475, 515, 575] {
             let down = (27 << 16) + x;
             handler(null_mut(), WM_LBUTTONDOWN, 0, down);
@@ -1052,6 +1680,573 @@ fn toolbar_pointer_dispatch() {
             handler(null_mut(), WM_LBUTTONDOWN, 0, down);
             handler(null_mut(), WM_LBUTTONUP, 0, 12);
             assert_eq!(CLICK.get(), -1);
+        }
+    }
+}
+
+#[test]
+fn narrow_toolbar_pointer_keyboard_and_wide_transitions() {
+    let pack = |x: i32, y: i32| ((y as u16 as usize) << 16 | (x as u16 as usize)) as isize;
+    unsafe {
+        for width in [380, 420, 480, 560, 623] {
+            BAR_WIDTH.set(width);
+            let layout = paint::BarLayout::for_width(width);
+            assert!(layout.compact);
+            for control in FOCUS_ORDER {
+                let b = layout.button_box(control).expect("compact button box");
+                let (px, py) = b.center();
+                let expected = control_center_x(control).expect("logical center");
+                assert_eq!(paint::control_at(width, px, py), control);
+                // Pointer down/up maps compact coordinates to existing logical control centers.
+                handler(null_mut(), WM_LBUTTONDOWN, 0, pack(px, py));
+                assert_eq!(CLICK.get(), -1);
+                handler(null_mut(), WM_LBUTTONUP, 0, pack(px, py));
+                let dispatched = CLICK.replace(-1);
+                assert_eq!(dispatched, expected, "width={width} control={control:?}");
+                assert_eq!(paint::control(dispatched), control);
+                // Releasing on drag area cancels the click.
+                handler(null_mut(), WM_LBUTTONDOWN, 0, pack(px, py));
+                handler(null_mut(), WM_LBUTTONUP, 0, pack(24, 24));
+                assert_eq!(CLICK.get(), -1);
+            }
+            // Drag area starts drag and does not click.
+            handler(null_mut(), WM_LBUTTONDOWN, 0, pack(24, 24));
+            assert_eq!(DRAG.get(), Some((24, 24)));
+            handler(null_mut(), WM_LBUTTONUP, 0, pack(24, 24));
+            assert_eq!(DRAG.get(), None);
+            assert_eq!(CLICK.get(), -1);
+            // Right-click Options and WM_CLOSE -> Home continue to work in compact mode.
+            handler(null_mut(), WM_RBUTTONUP, 0, 0);
+            assert_eq!(paint::control(CLICK.replace(-1)), paint::Control::Options);
+            handler(null_mut(), WM_CLOSE, 0, 0);
+            assert_eq!(paint::control(CLICK.replace(-1)), paint::Control::Home);
+            // Keyboard End -> Enter activates rightmost Home control identically.
+            clear_key_events();
+            handler(null_mut(), WM_SETFOCUS, 0, 0);
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_END as usize, 0), 0);
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_RETURN as usize, 0), 0);
+            let mut focused = paint::Control::None;
+            let out = KEY_EVENTS.with_borrow_mut(|q| process_key_queue(q, &mut focused));
+            assert_eq!(focused, paint::Control::Home);
+            assert_eq!(out.click, control_center_x(paint::Control::Home));
+            assert_eq!(paint::control(out.click.unwrap()), paint::Control::Home);
+            handler(null_mut(), WM_KILLFOCUS, 0, 0);
+            CLEAR_FOCUS.set(false);
+        }
+
+        // Transition back to wide desktop restores 624x54 hit geometry and clamping.
+        BAR_WIDTH.set(WIDTH);
+        for control in FOCUS_ORDER {
+            let cx = control_center_x(control).unwrap();
+            handler(null_mut(), WM_LBUTTONDOWN, 0, pack(cx, 27));
+            handler(null_mut(), WM_LBUTTONUP, 0, pack(cx, 27));
+            assert_eq!(CLICK.replace(-1), cx);
+        }
+    }
+
+    // Negative narrow monitor -> wide monitor transition preserves clamping and 8px caption gap.
+    let neg_narrow = RECT {
+        left: -380,
+        top: -800,
+        right: 0,
+        bottom: 0,
+    };
+    assert_eq!(clamp_bar(neg_narrow, -500, -900), (-380, -800));
+    assert_eq!(
+        clamp_bar(neg_narrow, 50, 50),
+        (-380, -paint::COMPACT_BAR_HEIGHT)
+    );
+    let nn_top = overlay_layout(neg_narrow, -380, -776, 176, 176, true, true);
+    assert_eq!(nn_top.active_width, 380);
+    assert_eq!(nn_top.x, -380);
+    assert!(!nn_top.above);
+    assert_eq!(nn_top.sub_y, Some(-776 + paint::COMPACT_BAR_HEIGHT + 8));
+
+    let nn_bot_by = -paint::COMPACT_BAR_HEIGHT - 12;
+    let nn_bot = overlay_layout(neg_narrow, -380, nn_bot_by, 176, 176, true, true);
+    assert!(nn_bot.above);
+    assert_eq!(nn_bot.sub_y, Some(nn_bot_by - 8 - 176));
+
+    // Transition back to wide monitor (e.g. dragged from -380..0 onto 0..1920).
+    let wide = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    assert_eq!(
+        clamp_bar(wide, 1800, 1020),
+        (1920 - WIDTH, 1040 - paint::BAR_HEIGHT)
+    );
+    let wide_layout = overlay_layout(wide, 648, 24, 176, 176, true, true);
+    assert_eq!(wide_layout.active_width, WIDTH);
+    assert_eq!(wide_layout.sub_y, Some(24 + paint::BAR_HEIGHT + 8));
+}
+
+#[cfg(test)]
+fn test_asset_dir() -> PathBuf {
+    std::env::var_os("KIKU_TEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
+}
+
+#[test]
+fn toolbar_keyboard_navigation_is_window_scoped() {
+    assert_eq!(step_focus(paint::Control::None, 1), paint::Control::Listen);
+    assert_eq!(step_focus(paint::Control::None, -1), paint::Control::Home);
+    assert_eq!(step_focus(paint::Control::Listen, 1), paint::Control::Record);
+    assert_eq!(step_focus(paint::Control::Home, 1), paint::Control::Listen);
+    assert_eq!(step_focus(paint::Control::Listen, -1), paint::Control::Home);
+    for control in FOCUS_ORDER {
+        let cx = control_center_x(control).expect("interactive control center");
+        assert_eq!(paint::control(cx), control);
+    }
+    unsafe {
+        clear_key_events();
+        BAR_FOCUSED.set(false);
+        CLEAR_FOCUS.set(false);
+        // Keys while unfocused are not captured.
+        handler(null_mut(), WM_KEYDOWN, VK_RETURN as usize, 0);
+        assert!(!has_pending_keys());
+
+        handler(null_mut(), WM_SETFOCUS, 0, 0);
+        assert!(BAR_FOCUSED.get());
+        for vk in [
+            VK_TAB,
+            VK_LEFT,
+            VK_RIGHT,
+            VK_HOME,
+            VK_END,
+            VK_RETURN,
+            VK_SPACE,
+            VK_ESCAPE,
+            VK_OEM_PLUS,
+            VK_OEM_MINUS,
+        ] {
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, vk as usize, 0), 0);
+            let got = KEY_EVENTS.with_borrow_mut(|q| q.pop_front()).unwrap();
+            assert_eq!((got & 0xffff) as u16, vk);
+        }
+        // Unrelated keys are not swallowed.
+        handler(null_mut(), WM_KEYDOWN, b'A' as usize, 0);
+        assert!(!has_pending_keys());
+
+        // Suppress WM_KEYDOWN autorepeat (lParam bit 30) for Space/Enter only.
+        for vk in [VK_SPACE, VK_RETURN] {
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, vk as usize, 1 << 30), 0);
+            assert!(!has_pending_keys());
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, vk as usize, 0), 0);
+            assert!(has_pending_keys());
+            clear_key_events();
+        }
+        // Navigation/zoom autorepeat remains allowed.
+        for vk in [VK_RIGHT, VK_OEM_PLUS] {
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, vk as usize, 1 << 30), 0);
+            assert_eq!(
+                (KEY_EVENTS.with_borrow_mut(|q| q.pop_front()).unwrap() & 0xffff) as u16,
+                vk
+            );
+        }
+
+        // Burst Tab -> Enter preserves order and activates Listen.
+        assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_TAB as usize, 0), 0);
+        assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_RETURN as usize, 0), 0);
+        let mut focused = paint::Control::None;
+        let out = KEY_EVENTS.with_borrow_mut(|q| process_key_queue(q, &mut focused));
+        assert_eq!(focused, paint::Control::Listen);
+        assert_eq!(out.click, control_center_x(paint::Control::Listen));
+        assert!(out.dirty);
+        assert!(!has_pending_keys());
+
+        // Multi-activation burst (Tab -> Space -> Tab -> Enter) executes in order across ticks.
+        focused = paint::Control::None;
+        for vk in [VK_TAB, VK_SPACE, VK_TAB, VK_RETURN] {
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, vk as usize, 0), 0);
+        }
+        let first = KEY_EVENTS.with_borrow_mut(|q| process_key_queue(q, &mut focused));
+        assert_eq!(focused, paint::Control::Listen);
+        assert_eq!(first.click, control_center_x(paint::Control::Listen));
+        assert!(has_pending_keys());
+        let second = KEY_EVENTS.with_borrow_mut(|q| process_key_queue(q, &mut focused));
+        assert_eq!(focused, paint::Control::Record);
+        assert_eq!(second.click, control_center_x(paint::Control::Record));
+        assert!(!has_pending_keys());
+
+        // Focus loss clears queued keys and prevents stale activation.
+        assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_TAB as usize, 0), 0);
+        assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_RETURN as usize, 0), 0);
+        assert!(has_pending_keys());
+        handler(null_mut(), WM_KILLFOCUS, 0, 0);
+        assert!(!BAR_FOCUSED.get());
+        assert!(CLEAR_FOCUS.replace(false));
+        assert!(!has_pending_keys());
+        handler(null_mut(), WM_KEYDOWN, VK_SPACE as usize, 0);
+        assert!(!has_pending_keys());
+
+        // Mouse interactions clear pending keyboard actions and focus.
+        handler(null_mut(), WM_SETFOCUS, 0, 0);
+        for (msg, lparam) in [
+            (WM_LBUTTONDOWN, (27 << 16) + 185),
+            (WM_LBUTTONUP, (27 << 16) + 185),
+            (WM_CAPTURECHANGED, 0),
+            (WM_RBUTTONUP, 0),
+        ] {
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_TAB as usize, 0), 0);
+            assert_eq!(handler(null_mut(), WM_KEYDOWN, VK_RETURN as usize, 0), 0);
+            assert!(has_pending_keys());
+            handler(null_mut(), msg, 0, lparam);
+            assert!(!has_pending_keys(), "pending keys survived msg {msg}");
+            CLICK.set(-1);
+            CLEAR_FOCUS.set(false);
+        }
+        BAR_FOCUSED.set(false);
+    }
+}
+
+#[test]
+fn overlay_layout_stays_stable_during_draft_final_english_and_edges() {
+    let assert_no_bar_overlap = |work: RECT, by: i32, layout: OverlayLayout, live_h: i32| {
+        let bar_h = paint::bar_size(work.right - work.left).1;
+        if let Some(sub_y) = layout.sub_y {
+            let vis_h = live_h.min(layout.sub_max_h);
+            assert!(layout.sub_max_h > 0 && vis_h > 0);
+            assert!(sub_y >= work.top + 12, "sub_y {sub_y} above work top");
+            assert!(
+                sub_y + vis_h <= work.bottom - 12,
+                "sub bottom {} exceeds work bottom {}",
+                sub_y + vis_h,
+                work.bottom - 12
+            );
+            if layout.above {
+                assert!(
+                    sub_y + vis_h <= by - 8,
+                    "above caption {}..{} overlaps bar at {by}",
+                    sub_y,
+                    sub_y + vis_h
+                );
+            } else {
+                assert!(
+                    sub_y >= by + bar_h + 8,
+                    "below caption {sub_y} overlaps bar at {by}..{}",
+                    by + bar_h
+                );
+            }
+        }
+    };
+
+    let work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    // Screen-edge clamping keeps the bar completely reachable inside the work area.
+    assert_eq!(clamp_bar(work, -80, -30), (0, 0));
+    assert_eq!(clamp_bar(work, 1800, 1020), (1920 - WIDTH, 1040 - paint::BAR_HEIGHT));
+    let narrow = RECT {
+        left: 100,
+        top: 20,
+        right: 520,
+        bottom: 800,
+    };
+    assert_eq!(clamp_bar(narrow, 50, 10), (100, 20));
+    assert_eq!(
+        clamp_bar(narrow, 900, 900),
+        (100, 800 - paint::COMPACT_BAR_HEIGHT)
+    );
+
+    // Top-docked bar: draft (no en, reserve 36) -> final (no en) -> English (1 line).
+    let draft = overlay_layout(work, 648, 24, 140, 176, true, true);
+    let final_no_en = overlay_layout(work, 648, 24, 140, 176, true, true);
+    let with_en = overlay_layout(work, 648, 24, 176, 176, true, true);
+    assert!(!draft.above);
+    assert_eq!(draft.sub_y, Some(24 + paint::BAR_HEIGHT + 8));
+    assert_eq!(draft, final_no_en);
+    assert_eq!(draft, with_en);
+    assert_no_bar_overlap(work, 24, with_en, 176);
+
+    // Middle-placed bar on normal desktop: fits below without overlap.
+    let mid_by = 480;
+    let mid = overlay_layout(work, 648, mid_by, 176, 176, true, true);
+    assert!(!mid.above);
+    assert_eq!(mid.sub_y, Some(mid_by + paint::BAR_HEIGHT + 8));
+    assert_no_bar_overlap(work, mid_by, mid, 176);
+
+    // Bottom-docked bar: flips captions above without pushing the bar, and stays anchored.
+    let bot_draft = overlay_layout(work, 648, 960, 140, 176, true, true);
+    let bot_en = overlay_layout(work, 648, 960, 176, 176, true, true);
+    assert!(bot_draft.above);
+    assert_eq!(bot_draft.sub_y, Some(960 - 8 - 176));
+    assert_eq!(bot_draft, bot_en);
+    assert!(bot_draft.hist_y == Some(12) && bot_draft.hist_h > 90);
+    assert_no_bar_overlap(work, 960, bot_en, 176);
+
+    // Negative monitor offsets (left + above primary monitor).
+    let neg = RECT {
+        left: -1920,
+        top: -1080,
+        right: 0,
+        bottom: -40,
+    };
+    assert_eq!(clamp_bar(neg, -2100, -1200), (-1920, -1080));
+    assert_eq!(clamp_bar(neg, 100, 100), (-WIDTH, -40 - paint::BAR_HEIGHT));
+    let neg_bot_by = -120;
+    let neg_bot = overlay_layout(neg, -1280, neg_bot_by, 176, 176, true, true);
+    assert!(neg_bot.above);
+    assert_eq!(neg_bot.x, -1280);
+    assert_eq!(neg_bot.sub_y, Some(neg_bot_by - 8 - 176));
+    assert!(neg_bot.hist_y == Some(-1080 + 12) && neg_bot.hist_h > 90);
+    assert_no_bar_overlap(neg, neg_bot_by, neg_bot, 176);
+
+    let neg_mid_by = -590;
+    let neg_mid = overlay_layout(neg, -1280, neg_mid_by, 176, 176, true, true);
+    assert!(!neg_mid.above);
+    assert_no_bar_overlap(neg, neg_mid_by, neg_mid, 176);
+
+    // Oversize 469px narrow caption at vertical center of 800px tall viewport.
+    let tall800 = RECT {
+        left: 0,
+        top: 0,
+        right: 380,
+        bottom: 800,
+    };
+    for center_by in [373, 390, 355] {
+        let over = overlay_layout(tall800, 0, center_by, 469, 469, true, true);
+        assert_eq!(over.active_width, 380);
+        assert!(over.sub_y.is_some());
+        assert!(over.sub_max_h < 469);
+        assert_eq!(over.hist_y, None);
+        assert_no_bar_overlap(tall800, center_by, over, 469);
+    }
+
+    // Extreme tiny viewport with no room on either side hides caption safely instead of overlapping.
+    let tiny = RECT {
+        left: 0,
+        top: 0,
+        right: 380,
+        bottom: 70,
+    };
+    let none_layout = overlay_layout(tiny, 0, 8, 200, 200, true, true);
+    assert_eq!(none_layout.sub_y, None);
+    assert_eq!(none_layout.sub_max_h, 0);
+}
+
+#[test]
+fn caption_fit_reserves_english_avoids_drag_rerenders_and_renders_composites() {
+    unsafe {
+        paint::init();
+        let reader = Reader::open(&test_asset_dir()).unwrap();
+        let jp = "あんたたち何してるの？";
+        let en = "What are you guys doing?";
+        let long_jp = "本当に毒殺騒ぎの黒幕は誰なんだろう、駅前の古い喫茶店で長い話を聞いていたのにまだ分からない。";
+        let long_en = "I still wonder who was truly behind the poisoning commotion even after listening to a long story at the old coffee shop in front of the station.";
+
+        // English slot is reserved during fitting so draft -> English picks the same render size.
+        let mut probe = paint::LiveCaption::default();
+        let (sz_full, h_base_23, slot_23) =
+            probe.fit_size(&reader, jp, "", true, WIDTH, 23., 1000);
+        let (_, h_en_23, _) = probe.fit_size(&reader, jp, en, true, WIDTH, 23., 1000);
+        assert_eq!(sz_full, 23.);
+        assert_eq!(slot_23, h_en_23);
+        assert!(slot_23 > h_base_23);
+        // Pick a tight max_h strictly between base Japanese height and Japanese+English height.
+        let tight = h_base_23 + 4;
+        let (sz_no_en, _, slot_no_en) = probe.fit_size(&reader, jp, "", true, WIDTH, 23., tight);
+        let (sz_with_en, _, slot_with_en) = probe.fit_size(&reader, jp, en, true, WIDTH, 23., tight);
+        assert_eq!(sz_no_en, sz_with_en);
+        assert!(sz_no_en < 23., "should shrink before English arrives");
+        assert!(slot_no_en <= tight && slot_with_en <= tight);
+
+        // Drag ticks across positions with constant fitted size perform zero extra full renders.
+        let mut drag_cache = paint::LiveCaption::default();
+        let drag_work = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        for tick in 0..20 {
+            let by = 24 + tick * 2;
+            let max_h = max_live_height(drag_work, by);
+            let (rs, lh, lsh) =
+                drag_cache.fit_size(&reader, long_jp, long_en, true, WIDTH, 29., max_h);
+            let layout = overlay_layout(drag_work, 328, by, lh, lsh, true, false);
+            let (img, _) = drag_cache.render(&reader, long_jp, long_en, layout.active_width, rs);
+            assert_eq!(img.height(), lh);
+        }
+        // Only the initial JP + EN render happened across all 20 drag ticks.
+        assert_eq!(drag_cache.full_renders, 2);
+
+        // Oversize narrow caption at center of 800px viewport uses bounded crop without overlap.
+        let narrow_work = RECT {
+            left: 0,
+            top: 0,
+            right: 380,
+            bottom: 800,
+        };
+        let mut over_cache = paint::LiveCaption::default();
+        let center_by = 352;
+        let (rs, lh, lsh) = over_cache.fit_size(
+            &reader,
+            long_jp,
+            long_en,
+            true,
+            380,
+            23.,
+            max_live_height(narrow_work, center_by),
+        );
+        let over_layout = overlay_layout(narrow_work, 0, center_by, lh, lsh, true, true);
+        let (img, _) = over_cache.render(&reader, long_jp, long_en, over_layout.active_width, rs);
+        assert!(img.height() > over_layout.sub_max_h);
+        let bounded = img.crop_bounded(over_layout.sub_max_h);
+        assert_eq!(bounded.height(), over_layout.sub_max_h);
+        let sub_y = over_layout.sub_y.unwrap();
+        assert!(!over_layout.above);
+        assert!(sub_y >= center_by + paint::COMPACT_BAR_HEIGHT + 8);
+        assert!(sub_y + bounded.height() <= narrow_work.bottom - 12);
+
+        // Export synthetic composite scenes (toolbar + captions + history) when preview requested.
+        if let Ok(path) = std::env::var("KIKU_STUDY_PREVIEW") {
+            let dir = std::path::Path::new(&path);
+            let mut meta = serde_json::Map::new();
+            let hist_rows = vec![
+                ("今日はとてもいい天気ですね。".to_owned(), "It's really nice weather today.".to_owned()),
+            ];
+            let scenes = [
+                (
+                    "composite-top-1280x720",
+                    RECT { left: 0, top: 0, right: 1280, bottom: 720 },
+                    328,
+                    24,
+                    jp,
+                    en,
+                    23.0f32,
+                    true,
+                    paint::Control::Home,
+                ),
+                (
+                    "composite-bottom-1280x720",
+                    RECT { left: 0, top: 0, right: 1280, bottom: 720 },
+                    328,
+                    642,
+                    jp,
+                    en,
+                    23.0f32,
+                    true,
+                    paint::Control::None,
+                ),
+                (
+                    "composite-narrow-top-380x800",
+                    RECT { left: 0, top: 0, right: 380, bottom: 800 },
+                    0,
+                    24,
+                    jp,
+                    en,
+                    23.0f32,
+                    true,
+                    paint::Control::Home,
+                ),
+                (
+                    "composite-middle-oversize-380x800",
+                    RECT { left: 0, top: 0, right: 380, bottom: 800 },
+                    0,
+                    352,
+                    long_jp,
+                    long_en,
+                    23.0f32,
+                    true,
+                    paint::Control::Home,
+                ),
+                (
+                    "composite-middle-above-oversize-380x800",
+                    RECT { left: 0, top: 0, right: 380, bottom: 800 },
+                    0,
+                    373,
+                    long_jp,
+                    long_en,
+                    23.0f32,
+                    true,
+                    paint::Control::Options,
+                ),
+                (
+                    "composite-negative-1280x720",
+                    RECT { left: -1280, top: -720, right: 0, bottom: 0 },
+                    -952,
+                    -78,
+                    jp,
+                    en,
+                    23.0f32,
+                    true,
+                    paint::Control::Listen,
+                ),
+                (
+                    "composite-negative-narrow-380x800",
+                    RECT { left: -380, top: -800, right: 0, bottom: 0 },
+                    -380,
+                    -108,
+                    jp,
+                    en,
+                    23.0f32,
+                    true,
+                    paint::Control::Home,
+                ),
+            ];
+            for (name, work, bx, by, line_jp, line_en, req_size, show_hist, focus) in scenes {
+                let vw = work.right - work.left;
+                let vh = work.bottom - work.top;
+                let (bx, by) = clamp_bar(work, bx, by);
+                let active_width = WIDTH.min(vw.max(1));
+                let mut cap = paint::LiveCaption::default();
+                let (rs, lh, lsh) = cap.fit_size(
+                    &reader,
+                    line_jp,
+                    line_en,
+                    true,
+                    active_width,
+                    req_size,
+                    max_live_height(work, by),
+                );
+                let layout = overlay_layout(work, bx, by, lh, lsh, true, show_hist);
+                let scene = paint::Canvas::new(vw, vh);
+                scene.background(0xff141a22);
+                let bar = paint::player_bar_for_width(
+                    "Listening",
+                    true,
+                    false,
+                    0.45,
+                    Some(4),
+                    paint::Control::None,
+                    focus,
+                    Some(false),
+                    paint::bar_width(vw),
+                );
+                scene.composite_over(&bar, bx - work.left, by - work.top, 255);
+                if let Some(sub_y) = layout.sub_y {
+                    let (img, _) =
+                        cap.render(&reader, line_jp, line_en, layout.active_width, rs);
+                    if img.height() > layout.sub_max_h {
+                        let cropped = img.crop_bounded(layout.sub_max_h);
+                        scene.composite_over(&cropped, layout.x - work.left, sub_y - work.top, 255);
+                    } else {
+                        scene.composite_over(img, layout.x - work.left, sub_y - work.top, 255);
+                    }
+                }
+                if let Some(hist_y) = layout.hist_y {
+                    let mut sb = paint::Sidebar::default();
+                    let sb_img = sb.render(&reader, &hist_rows, layout.active_width, layout.hist_h, req_size);
+                    scene.composite_over(&sb_img, layout.x - work.left, hist_y - work.top, 255);
+                }
+                scene.export(dir.join(format!("{name}.raw"))).unwrap();
+                meta.insert(
+                    name.to_owned(),
+                    serde_json::json!({ "w": vw, "h": vh, "kind": "composite", "alpha": 255 }),
+                );
+            }
+            std::fs::write(
+                dir.join("composite-meta.json"),
+                serde_json::to_string_pretty(&meta).unwrap(),
+            )
+            .unwrap();
         }
     }
 }

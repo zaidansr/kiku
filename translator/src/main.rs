@@ -17,6 +17,8 @@ struct Translator {
     encoder: Session,
     first: Session,
     decoder: Session,
+    first_names: Vec<String>,
+    decoder_names: Vec<String>,
     sp: SentencePieceProcessor,
     ids: HashMap<String, i64>,
     pieces: Vec<String>,
@@ -68,11 +70,17 @@ impl Translator {
             for (k, i) in &ids {
                 pieces[*i as usize] = k.clone()
             }
+            let first = first.join().unwrap()?;
+            let decoder = decoder.join().unwrap()?;
+            let first_names = first.outputs.iter().map(|o| o.name.clone()).collect();
+            let decoder_names = decoder.outputs.iter().map(|o| o.name.clone()).collect();
             Ok(Self {
                 head: head::Head::load(model.join("head.bin"), &pieces)?,
                 encoder: encoder.join().unwrap()?,
-                first: first.join().unwrap()?,
-                decoder: decoder.join().unwrap()?,
+                first,
+                decoder,
+                first_names,
+                decoder_names,
                 sp: sp.join().unwrap()?,
                 ids,
                 pieces,
@@ -82,51 +90,44 @@ impl Translator {
     fn translate(&mut self, words: &[String]) -> Result<Vec<(String, usize)>> {
         let text = words.concat();
         ensure!(!text.is_empty() && text.len() <= 1400);
+        let align = words.len() > 1;
         let mut tokens = vec![];
         let mut colors = vec![];
         let mut idx = 0;
         let mut offset = 0;
         for s in self.sp.encode(&text)? {
-            while idx + 1 < words.len() && offset >= words[idx].chars().count() {
-                offset -= words[idx].chars().count();
-                idx += 1
+            if align {
+                while idx + 1 < words.len() && offset >= words[idx].chars().count() {
+                    offset -= words[idx].chars().count();
+                    idx += 1
+                }
+                colors.push(idx);
+                offset += s.trim_start_matches('▁').chars().count();
             }
-            colors.push(idx);
-            offset += s.trim_start_matches('▁').chars().count();
             tokens.push(*self.ids.get(&s).unwrap_or(&1));
         }
         tokens.push(0);
         let n = tokens.len();
         ensure!(n <= 400);
         let mask = Tensor::from_array(([1, n], vec![1i64; n]))?;
-        let encoded = self.encoder.run(ort::inputs![
-            Tensor::from_array(([1, n], tokens))?,
-            Tensor::from_array(([1, n], vec![1i64; n]))?
-        ]?)?;
+        let token_tensor = Tensor::from_array(([1, n], tokens))?;
+        let encoded = self.encoder.run(
+            [
+                SessionInputValue::from(token_tensor.view()),
+                mask.view().into(),
+            ]
+            .as_slice(),
+        )?;
         let hidden = &encoded[0];
-        let mut cache: Vec<DynValue> = (0..24)
-            .map(|_| {
-                Tensor::<f32>::from_array(([1, 8, 1, 64], vec![0.; 512]))
-                    .unwrap()
-                    .into_dyn()
-            })
-            .collect();
-        let first_names: Vec<_> = self.first.outputs.iter().map(|o| o.name.clone()).collect();
-        let names: Vec<_> = self
-            .decoder
-            .outputs
-            .iter()
-            .map(|o| o.name.clone())
-            .collect();
+        let mut cache: Vec<DynValue> = Vec::with_capacity(24);
         let mut id = 60715i64;
         let mut parts: Vec<(String, Vec<f32>)> = vec![];
         let mut last = -1;
         let mut repeats = 0;
         for step in 0..(n * 3 + 8).min(96) {
-            let mut input: Vec<SessionInputValue> = vec![
-                mask.view().into(),
-                Tensor::from_array(([1, 1], vec![id]))?.into(),
-            ];
+            let mut input: Vec<SessionInputValue> = Vec::with_capacity(if step == 0 { 3 } else { 26 });
+            input.push(mask.view().into());
+            input.push(Tensor::from_array(([1, 1], vec![id]))?.into());
             if step == 0 {
                 input.push(hidden.view().into())
             } else {
@@ -154,11 +155,11 @@ impl Translator {
             }
             let s = &self.pieces[id as usize];
             if parts.is_empty() || s.starts_with('▁') {
-                parts.push((String::new(), vec![0.; words.len()]))
+                parts.push((String::new(), if align { vec![0.; words.len()] } else { Vec::new() }))
             }
             let part = parts.last_mut().unwrap();
             part.0.push_str(s.trim_start_matches('▁'));
-            if s.chars().any(char::is_alphabetic) {
+            if align && s.chars().any(char::is_alphabetic) {
                 let start = if step == 0 { 25 } else { 13 };
                 for layer in start..start + 4 {
                     let (_, v) = out[layer].try_extract_raw_tensor::<f32>()?;
@@ -169,31 +170,33 @@ impl Translator {
                     }
                 }
             }
-            for (j, item) in cache.iter_mut().enumerate() {
-                if step > 0 && j % 4 >= 2 {
-                    continue;
+            if step == 0 {
+                for name in &self.first_names[1..25] {
+                    cache.push(out.remove(name).unwrap());
                 }
-                *item = out
-                    .remove(if step == 0 {
-                        &first_names[j + 1]
-                    } else {
-                        &names[j / 4 * 2 + j % 4 + 1]
-                    })
-                    .unwrap();
+            } else {
+                for (j, item) in cache.iter_mut().enumerate() {
+                    if j % 4 >= 2 {
+                        continue;
+                    }
+                    *item = out.remove(&self.decoder_names[j / 4 * 2 + j % 4 + 1]).unwrap();
+                }
             }
         }
         Ok(parts
             .into_iter()
             .filter(|p| !p.0.is_empty())
             .map(|(s, v)| {
-                (
-                    s,
+                let best = if align {
                     v.iter()
                         .enumerate()
                         .max_by(|a, b| a.1.total_cmp(b.1))
                         .unwrap()
-                        .0,
-                )
+                        .0
+                } else {
+                    0
+                };
+                (s, best)
             })
             .collect())
     }

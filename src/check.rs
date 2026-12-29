@@ -21,6 +21,40 @@ pub fn demo_frames(dir: &std::path::Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+fn read_npy(path: impl AsRef<std::path::Path>) -> anyhow::Result<Vec<f32>> {
+    let raw = std::fs::read(path)?;
+    anyhow::ensure!(
+        raw.len() >= 128 && raw.starts_with(b"\x93NUMPY"),
+        "Expected the 16 kHz float32 test fixture"
+    );
+    Ok(raw[128..]
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .collect())
+}
+fn extract_clips(samples: &[f32], include_first: bool) -> Vec<Vec<f32>> {
+    let mut detector = audio::Phrases::listening();
+    let mut clips = Vec::new();
+    let mut first = true;
+    for b in samples
+        .chunks_exact(320)
+        .chain(std::iter::repeat_n(&[0.; 320][..], 10))
+    {
+        if let Some((clip, end)) = detector.feed(b) {
+            if end || (include_first && first) {
+                clips.push(clip);
+            }
+            first = end;
+        }
+    }
+    clips
+}
+fn onset_block(samples: &[f32]) -> usize {
+    samples
+        .chunks_exact(320)
+        .position(|b| b.iter().map(|v| v * v).sum::<f32>() > 0.002f32.powi(2) * 320.)
+        .unwrap_or(0)
+}
 pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
     let r = reading::Reader::open(dir)?;
     let mut log = String::new();
@@ -31,51 +65,34 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
     ] {
         log.push_str(&format!("{:?}\n", r.words(s)))
     }
-    let raw = std::fs::read(
+    let x = read_npy(
         std::env::args()
             .nth(2)
             .ok_or_else(|| anyhow::anyhow!("Missing test file"))?,
     )?;
-    anyhow::ensure!(
-        raw.len() >= 128 + 26000 * 4 && raw.starts_with(b"\x93NUMPY"),
-        "Expected the 16 kHz float32 test fixture"
-    );
-    let x: Vec<f32> = raw[128..]
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    if std::env::args().nth(3).as_deref() == Some("--pipeline") {
+    anyhow::ensure!(x.len() >= 26000, "Expected the 16 kHz float32 test fixture");
+    let mode = std::env::args().nth(3);
+    if mode.as_deref() == Some("--pipeline") {
         return pipeline(dir, &r, &x);
     }
     let mut m = speech::Model::open(dir)?;
-    if std::env::args().nth(3).as_deref() == Some("--recordings") {
-        let mut inputs = Vec::new();
+    if mode.as_deref() == Some("--recordings") {
         let heldout = std::env::args().any(|a| a == "--holdout");
-        for path in std::fs::read_to_string(if heldout {
+        let list = if heldout {
             "work/checkrecordings.txt"
         } else {
             "work/recordings.txt"
-        })?
-        .lines()
-        {
-            let raw = std::fs::read(path)?;
-            let mut detector = audio::Phrases::listening();
-            let mut clips = Vec::new();
-            let samples: Vec<_> = raw
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect();
-            for block in samples
-                .chunks_exact(320)
-                .chain(std::iter::repeat_n(&[0.; 320][..], 10))
-            {
-                if let Some((clip, true)) = detector.feed(block) {
-                    clips.push(clip);
-                }
-            }
-            inputs.push(clips);
-        }
-        m.decode(&[0.; 16000], false)?;
+        };
+        let inputs: Vec<Vec<Vec<f32>>> = std::fs::read_to_string(list)?
+            .lines()
+            .map(|path| -> anyhow::Result<_> {
+                let samples: Vec<_> = std::fs::read(path)?
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                Ok(extract_clips(&samples, false))
+            })
+            .collect::<anyhow::Result<_>>()?;
         let mut report = String::new();
         for ctx in [256, 0, 512] {
             if ctx != 256 && std::env::args().any(|a| a == "--quick") {
@@ -103,18 +120,8 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    if std::env::args().nth(3).as_deref() == Some("--contexts") {
-        let mut detector = audio::Phrases::listening();
-        let mut clips = Vec::new();
-        for block in x
-            .chunks_exact(320)
-            .chain(std::iter::repeat_n(&[0.; 320][..], 10))
-        {
-            if let Some((samples, true)) = detector.feed(block) {
-                clips.push(samples);
-            }
-        }
-        m.decode(&[0.; 16000], false)?;
+    if mode.as_deref() == Some("--contexts") {
+        let clips = extract_clips(&x, false);
         let mut report = String::new();
         let sweep = std::env::args().any(|v| v == "--padding");
         let settings: &[i32] = if sweep {
@@ -147,32 +154,14 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    if std::env::args().nth(3).as_deref() == Some("--threads") {
+    if mode.as_deref() == Some("--threads") {
         let mut clips = Vec::new();
         for file in ["test", "s0", "s1", "s2", "s3"] {
-            let raw = std::fs::read(format!("work/{file}.npy"))?;
-            let samples = raw[128..]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect::<Vec<_>>();
-            let mut detector = audio::Phrases::listening();
-            let mut first = true;
-            for b in samples
-                .chunks_exact(320)
-                .chain(std::iter::repeat_n(&[0.; 320][..], 10))
-            {
-                if let Some((x, end)) = detector.feed(b) {
-                    if first || end {
-                        clips.push(x)
-                    }
-                    first = end;
-                }
-            }
+            clips.extend(extract_clips(&read_npy(format!("work/{file}.npy"))?, true));
         }
-        m.decode(&clips[0], false)?;
         let mut baseline = None;
         let mut stats = String::new();
-        for threads in [4, 1, 2, 6, 6, 2, 1, 4] {
+        for threads in [4, 1, 2, 6, 8, 6, 2, 1, 4] {
             m.1 = threads;
             let mut times = Vec::new();
             let mut lines = Vec::new();
@@ -196,8 +185,7 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    if std::env::args().nth(3).as_deref() == Some("--onsets") {
-        m.decode(&[0.; 16000], false)?;
+    if mode.as_deref() == Some("--onsets") {
         let mut results = String::new();
         let extended = std::env::args().any(|a| a == "--extended");
         let files = ["test", "s0", "s1", "s2", "s3"]
@@ -205,16 +193,8 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
             .map(String::from)
             .chain((0..if extended { 16 } else { 0 }).map(|i| format!("hold{i}")));
         for file in files {
-            let raw = std::fs::read(format!("work/{file}.npy"))?;
-            let audio = raw[128..]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect::<Vec<_>>();
-            let onset = audio
-                .chunks_exact(320)
-                .position(|b| b.iter().map(|v| v * v).sum::<f32>() > 0.002f32.powi(2) * 320.)
-                .unwrap()
-                * 320;
+            let audio = read_npy(format!("work/{file}.npy"))?;
+            let onset = onset_block(&audio) * 320;
             for ms in
                 (if extended { 220 } else { 160 }..=if extended { 500 } else { 420 }).step_by(20)
             {
@@ -297,22 +277,13 @@ fn pipeline(dir: &std::path::Path, reader: &reading::Reader, x: &[f32]) -> anyho
     for round in 1..=rounds {
         let extra: Vec<f32>;
         let x = if suite && round > 1 {
-            let raw = std::fs::read(format!("work/s{}.npy", round - 2))?;
-            extra = raw[128..]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect();
+            extra = read_npy(format!("work/s{}.npy", round - 2))?;
             &extra[..]
         } else {
             x
         };
         let mut detector = audio::Phrases::listening();
-        let onset = x
-            .chunks_exact(320)
-            .position(|b| b.iter().map(|v| v * v).sum::<f32>() > 0.002f32.powi(2) * 320.)
-            .unwrap_or(0)
-            * 20;
-        log += &format!("{round} onset {onset}\n");
+        log += &format!("{round} onset {}\n", onset_block(x) * 20);
         let mut ends = Vec::new();
         for (i, b) in x
             .chunks_exact(320)

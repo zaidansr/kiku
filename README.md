@@ -84,19 +84,42 @@ The three-dot menu also lets you turn English on or off, review recent lines, an
 [Download the Windows beta](https://github.com/zaidansr/kiku/releases/tag/v1.0.0-beta.6).
 
 1. Download **Kiku-Windows-x64-beta.zip** from the release.
-2. Right-click the ZIP and choose **Extract All**.
-3. Open the extracted folder and double-click **Start Kiku.cmd**.
+2. Right-click the ZIP, choose **Extract All**, and extract it to any normal folder such as Desktop or Documents (paths with spaces are supported; no administrator rights are required).
+3. Open the extracted folder and double-click **Start Kiku.cmd** (do not launch it from inside the un-extracted ZIP preview window).
 4. Choose **Launch bar**, wait for **Ready**, play Japanese audio, and click **Listen**.
 
-Keep the extracted folders together. No Python, Rust, API key, or separate model download is needed. Close Kiku and delete the folder to uninstall.
+Keep **Start Kiku.cmd**, **app**, and **translator** together in the same folder. Everything runs offline — no Python, Rust, account, API key, or separate model download is needed.
 
 This download is for Windows 10/11 64-bit on an Intel or AMD processor. It uses the CPU and does not require an NVIDIA graphics card. It was tested on the development PC. Other processors and clean Windows installations have not yet been validated.
 
 **Captions can lag several seconds behind speech on CPU.** Recognition and translations are still experimental.
 
-The app is unsigned, so Windows may show a warning. Verify that the download came from this repository and only run it if you trust the source. Each release includes a SHA256 checksum.
+The app is unsigned, so Windows SmartScreen may show a warning. Verify that the download came from this repository and check its SHA256 against **SHA256SUMS.txt** before running. Only run the app if you trust its source.
+
+To upgrade, close Kiku and extract the new version into a fresh folder. To uninstall, close Kiku and delete the extracted folder. Your saved data (such as transcripts and audio clips, plus bookmarks and reading positions in newer builds) stays in `%LOCALAPPDATA%\Kiku` across upgrades and uninstalls until you delete it.
 
 The source ZIP offered by GitHub is for development. Choose the named Windows ZIP for the ready-to-run app.
+
+### Local Windows packaging (source tree)
+
+The packaging and launcher improvements below apply to bundles built locally from this source checkout (they are not included in the published `v1.0.0-beta.6` ZIP):
+
+1. On Windows x64 with Rust MSVC tools installed, run `build.cmd` to build and stage both `app\kiku.exe` and `translator\kiku_pool.exe` (use `--app-only` or `--translator-only` if needed).
+2. Run `scripts\package-windows.ps1` to assemble and validate a portable CPU-first folder (and optional ZIP + `SHA256SUMS.txt`) into fresh output paths:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 `
+  -PreparedApp <prepared-or-unpacked-bundle> `
+  -UseLocalBuild `
+  -Destination <new-output-folder> `
+  -ZipPath <optional-new-output.zip>
+```
+
+Pass `-CpuRuntime <whisper-cpu-Release>` and `-VisualCppRedist <VS-MSVC-x64-redist>` explicitly when packaging from raw components, or pass `-GpuRuntime <whisper-cuda-Release>` instead of `-CpuRuntime` for an optional NVIDIA CUDA bundle (requires a compatible NVIDIA GPU and driver; use the CPU package on other PCs).
+
+Locally packaged **Start Kiku.cmd** checks for 64-bit x64 Windows and required core files before launching, allows normal startup in degraded mode if optional speech, VAD, or translation files are missing (so Japanese reading/study or Japanese captions can still run when possible), and supports `Start Kiku.cmd --check` for strict full-package verification without launching the app. Run `scripts\validate-windows-package.ps1 -Path <bundle-folder>` at any time to strictly check required assets, notices, CPU/GPU DLL imports, and launcher preflight.
+
+Optional speech runtime overrides: set `KIKU_WHISPER_THREADS` (positive integer, bounded to host logical processors up to 16; independent of the translator's `KIKU_THREADS`) to override Whisper's default thread count, or `KIKU_WHISPER_CPU=1` to force CPU initialization directly without probing a GPU backend.
 
 ## Netflix option
 

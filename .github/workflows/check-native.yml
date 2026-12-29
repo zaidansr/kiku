@@ -1,0 +1,47 @@
+name: Native package checks
+on:
+  push:
+    branches: [native-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  Android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kiku-Android
+          run-id: 49747004795
+          github-token: ${{ github.token }}
+      - name: Start Android
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdkmanager "system-images;android-30;default;x86_64" "emulator" >/dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n kiku -k "system-images;android-30;default;x86_64" --device pixel_4
+          find "$HOME" -name kiku.ini -print 2>/dev/null || true
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" @kiku -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -no-skin -memory 2048 > emulator.log 2>&1 &
+          pid=$!
+          for i in {1..95}; do
+            if ! kill -0 "$pid"; then tail -60 emulator.log; exit 1; fi
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 2
+          done
+          tail -18 emulator.log
+          adb shell input keyevent 82
+          adb shell wm size 1080x2200
+          adb shell wm density 360
+      - name: Launch Android app
+        run: |
+          adb install Kiku-Android.apk
+          python3 native/android/test.py
+      - if: failure()
+        run: tail -50 emulator.log

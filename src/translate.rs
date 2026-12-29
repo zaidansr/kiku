@@ -6,7 +6,11 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-pub struct Translator(Child);
+pub struct Translator {
+    child: Child,
+    tx: Vec<u8>,
+    rx: Vec<u8>,
+}
 pub fn immediate(reader: &crate::reading::Reader, line: &str) -> Option<String> {
     if line.is_empty() || line.len() > 120 {
         return None;
@@ -44,10 +48,16 @@ pub fn immediate(reader: &crate::reading::Reader, line: &str) -> Option<String> 
     )
 }
 
+#[cfg(test)]
+fn test_asset_dir() -> std::path::PathBuf {
+    std::env::var_os("KIKU_TEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("app"))
+}
+
 #[test]
 fn immediate_dialogue() {
-    let reader =
-        crate::reading::Reader::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+    let reader = crate::reading::Reader::open(&test_asset_dir()).unwrap();
     for (line, en) in [
         ("おはようございます。", "Good morning."),
         ("彼女は何してるの？", "What is she doing?"),
@@ -62,13 +72,15 @@ fn immediate_dialogue() {
 impl Translator {
     pub fn open(dir: &Path) -> Result<Self> {
         let exe = dir.parent().unwrap().join("translator/kiku_pool.exe");
-        Ok(Self(
-            Command::new(exe)
+        Ok(Self {
+            child: Command::new(exe)
                 .creation_flags(0x08000000)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?,
-        ))
+            tx: Vec::with_capacity(256),
+            rx: Vec::with_capacity(512),
+        })
     }
     pub fn line(&mut self, id: usize, text: &str) -> Result<String> {
         // An isolated topic followed by a pause is often translated as
@@ -87,19 +99,22 @@ impl Translator {
                 return Ok(format!("{en}…"));
             }
         }
-        let msg = serde_json::to_vec(&serde_json::json!({"id":id,"words":[text]}))?;
-        let input = self.0.stdin.as_mut().unwrap();
-        input.write_all(&(msg.len() as u32).to_le_bytes())?;
-        input.write_all(&msg)?;
+        self.tx.clear();
+        self.tx.extend_from_slice(&[0; 4]);
+        serde_json::to_writer(&mut self.tx, &serde_json::json!({"id":id,"words":[text]}))?;
+        let payload_len = (self.tx.len() - 4) as u32;
+        self.tx[..4].copy_from_slice(&payload_len.to_le_bytes());
+        let input = self.child.stdin.as_mut().unwrap();
+        input.write_all(&self.tx)?;
         input.flush()?;
-        let output = self.0.stdout.as_mut().unwrap();
+        let output = self.child.stdout.as_mut().unwrap();
         let mut header = [0; 4];
         output.read_exact(&mut header)?;
         let len = u32::from_le_bytes(header) as usize;
         ensure!(len <= 65536);
-        let mut body = vec![0; len];
-        output.read_exact(&mut body)?;
-        let result: serde_json::Value = serde_json::from_slice(&body)?;
+        self.rx.resize(len, 0);
+        output.read_exact(&mut self.rx)?;
+        let result: serde_json::Value = serde_json::from_slice(&self.rx)?;
         ensure!(result["id"] == id);
         let parts = result["parts"]
             .as_array()
@@ -114,13 +129,13 @@ impl Translator {
 }
 impl Drop for Translator {
     fn drop(&mut self) {
-        drop(self.0.stdin.take());
-        let _ = self.0.wait();
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
     }
 }
 #[test]
 fn offline_translation() {
-    let mut t = Translator::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("app")).unwrap();
+    let mut t = Translator::open(&test_asset_dir()).unwrap();
     for (id, line) in [
         "今日はいい天気ですね。",
         "あんたたち何してるの？",
