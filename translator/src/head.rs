@@ -10,7 +10,7 @@ pub struct Head {
 }
 impl Head {
     pub fn load(path: std::path::PathBuf, pieces: &[String]) -> anyhow::Result<Self> {
-        let mut bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(path)?;
         let header = 4 + 60716 * 4;
         anyhow::ensure!(bytes.len() == header + 60716 * 512);
         let mut vals = bytes[..header]
@@ -18,7 +18,7 @@ impl Head {
             .map(|x| f32::from_le_bytes(x.try_into().unwrap()));
         let scale = vals.next().unwrap();
         let all_bias: Vec<f32> = vals.collect();
-        let ids: Vec<_> = (0..60715)
+        let mut ids: Vec<_> = (0..60715)
             .filter(|&i| {
                 i <= 1
                     || !pieces[i]
@@ -26,9 +26,12 @@ impl Head {
                         .any(|c| matches!(c as u32,0x3040..=0x30ff|0x3400..=0x9fff))
             })
             .collect();
+        // Order rows by descending bias so high-probability tokens establish a
+        // strong `best` score immediately and Cauchy-Schwarz pruning skips 99%+ of
+        // exact FP32 fallback dot products.
+        ids.sort_by(|&a, &b| all_bias[b].total_cmp(&all_bias[a]));
+        let mut weights = vec![0u8; ids.len() * 512];
         let mut stats = Vec::with_capacity(ids.len());
-        // Compact, convert u8 (x - 128) -> signed i8 bit-pattern (x ^ 0x80), and
-        // compute row stats in a single forward pass without the 31 MB drain memmove.
         for (idx, &id) in ids.iter().enumerate() {
             let src = header + id * 512;
             let dst = idx * 512;
@@ -36,20 +39,19 @@ impl Head {
             let mut sq = 0i32;
             for k in 0..512 {
                 let signed = bytes[src + k] ^ 0x80;
-                bytes[dst + k] = signed;
+                weights[dst + k] = signed;
                 let w = signed as i8 as i32;
                 sum += w;
                 sq += w * w;
             }
             stats.push((sum as f32, (sq as f32).sqrt()));
         }
-        bytes.truncate(ids.len() * 512);
         let bias = ids.iter().map(|&i| all_bias[i]).collect();
         Ok(Self {
             ids,
             scale,
             bias,
-            weights: bytes,
+            weights,
             stats,
         })
     }

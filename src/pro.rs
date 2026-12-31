@@ -53,6 +53,7 @@ pub fn active() -> bool {
         })
         .load(std::sync::atomic::Ordering::Acquire)
 }
+#[allow(dead_code)]
 pub fn activate(token: &str) -> Result<()> {
     ensure!(
         valid(token),

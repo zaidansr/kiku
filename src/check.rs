@@ -162,7 +162,7 @@ pub fn bench(dir: &std::path::Path) -> anyhow::Result<()> {
         let mut baseline = None;
         let mut stats = String::new();
         for threads in [4, 1, 2, 6, 8, 6, 2, 1, 4] {
-            m.1 = threads;
+            m.threads = threads;
             let mut times = Vec::new();
             let mut lines = Vec::new();
             for clip in &clips {

@@ -120,13 +120,14 @@ struct TranslationJob {
     epoch: usize,
     line: String,
     end: bool,
+    speculative: bool,
     due: Instant,
 }
 #[derive(Default)]
 struct TranslateState {
     session: (usize, usize),
     finals: VecDeque<(usize, usize, String, Instant)>,
-    preview: Option<(usize, usize, String, Instant)>,
+    preview: Option<(usize, usize, String, bool, Instant)>,
     closed: bool,
 }
 #[derive(Default)]
@@ -156,7 +157,7 @@ impl TranslateQueue {
             }
             q.finals.push_back((job.id, job.epoch, job.line, job.due));
         } else if !confirmed_only && q.finals.is_empty() {
-            q.preview = Some((job.id, job.epoch, job.line, job.due));
+            q.preview = Some((job.id, job.epoch, job.line, job.speculative, job.due));
         }
         self.wake.notify_one();
         dropped
@@ -179,15 +180,17 @@ impl TranslateQueue {
                     epoch,
                     line,
                     end: true,
+                    speculative: false,
                     due,
                 });
             }
-            if let Some((id, epoch, line, due)) = q.preview.take() {
+            if let Some((id, epoch, line, speculative, due)) = q.preview.take() {
                 return Some(TranslationJob {
                     id,
                     epoch,
                     line,
                     end: false,
+                    speculative,
                     due,
                 });
             }
@@ -268,20 +271,35 @@ const SHORT_BURST_VOICED_MS: usize = 360;
 const MIN_MS_PER_CHAR_EARLY: usize = 35;
 
 fn voiced_duration_ms(samples: &[f32]) -> usize {
-    let mut max_rms = 0f32;
+    let mut energies = [0f32; 256];
+    let mut count = 0usize;
+    let mut max_sq = 0f32;
     for block in samples.chunks_exact(320) {
-        let rms = (block.iter().map(|v| v * v).sum::<f32>() / 320.).sqrt();
-        max_rms = max_rms.max(rms);
+        let mean_sq = block.iter().map(|v| v * v).sum::<f32>() * (1.0 / 320.0);
+        if mean_sq > max_sq {
+            max_sq = mean_sq;
+        }
+        if count < energies.len() {
+            energies[count] = mean_sq;
+            count += 1;
+        }
     }
-    if max_rms == 0. {
+    if max_sq == 0. {
         return 0;
     }
-    let threshold = (max_rms * 0.10).min(0.05);
-    samples
-        .chunks_exact(320)
-        .filter(|block| (block.iter().map(|v| v * v).sum::<f32>() / 320.).sqrt() >= threshold)
-        .count()
-        * 20
+    let threshold_sq = (max_sq * 0.01).min(0.0025);
+    let voiced_blocks = if count <= energies.len() && samples.len() / 320 == count {
+        energies[..count]
+            .iter()
+            .filter(|&&e| e >= threshold_sq)
+            .count()
+    } else {
+        samples
+            .chunks_exact(320)
+            .filter(|b| b.iter().map(|v| v * v).sum::<f32>() * (1.0 / 320.0) >= threshold_sq)
+            .count()
+    };
+    voiced_blocks * 20
 }
 
 fn is_isolated_kana(line: &str) -> bool {
@@ -447,7 +465,8 @@ fn run_translator<F>(
 ) where
     F: FnMut(usize, &str) -> Option<anyhow::Result<String>>,
 {
-    let mut prepared = VecDeque::<(String, String)>::new();
+    let mut prepared = std::collections::HashMap::<String, String>::with_capacity(256);
+    let mut prepared_order = VecDeque::<String>::with_capacity(256);
     let mut prepared_epoch = 0usize;
     let mut seq = 0usize;
     while let Some(job) = requests.pop() {
@@ -456,6 +475,7 @@ fn run_translator<F>(
             epoch,
             line,
             end: final_line,
+            speculative,
             due,
         } = job;
         if !enabled.load(Acquire)
@@ -470,11 +490,12 @@ fn run_translator<F>(
         }
         if prepared_epoch != epoch {
             prepared.clear();
+            prepared_order.clear();
             prepared_epoch = epoch;
         }
-        let cached = prepared.iter().find(|(jp, _)| jp == &line);
-        let result = match cached {
-            Some((_, en)) => Some(Ok(en.clone())),
+        let cached = prepared.get(&line).cloned();
+        let result = match &cached {
+            Some(en) => Some(Ok(en.clone())),
             None => {
                 let out = translate_line(seq, &line);
                 if out.is_some() {
@@ -485,9 +506,18 @@ fn run_translator<F>(
         };
         if let Some(Ok(en)) = &result {
             if cached.is_none() && !en.is_empty() {
-                prepared.push_front((line.clone(), en.clone()));
-                prepared.truncate(64);
+                if prepared.len() >= 256 {
+                    if let Some(old) = prepared_order.pop_front() {
+                        prepared.remove(&old);
+                    }
+                }
+                prepared_order.push_back(line.clone());
+                prepared.insert(line.clone(), en.clone());
             }
+        }
+        if speculative {
+            // Speculative jobs warm the translation cache before the speaker finishes.
+            continue;
         }
         if !enabled.load(Acquire)
             || session.load(Acquire) != id
@@ -556,6 +586,7 @@ fn run_recognizer<F>(
     let mut pending = Pending::default();
     let mut pacer = DraftPacer::default();
     let mut guard = EarlyDraftGuard::default();
+    let mut predictor = crate::predict::Predictor::default();
     loop {
         if pending.jobs.is_empty() {
             let Ok(job) = rx.recv() else {
@@ -600,6 +631,7 @@ fn run_recognizer<F>(
             draft_epoch = epoch;
             pacer.last_draft = None;
             guard.reset();
+            predictor.clear();
         }
         let tentative = !end && speech::is_tentative(&x);
         let voiced_ms = if !end && !tentative {
@@ -688,24 +720,37 @@ fn run_recognizer<F>(
                 } else {
                     None
                 };
-                let request = (!line.is_empty()
+                if end && !line.is_empty() {
+                    predictor.observe(&line);
+                }
+                let predicted = if !end && english_on && !likely_end && !pending.has_final() {
+                    predictor.predict_completion(&line)
+                } else {
+                    None
+                };
+                let request = if !line.is_empty()
                     && english_on
                     && immediate.is_none()
-                    && (end || (likely_end && !pending.has_final())))
-                    .then(|| line.clone());
+                    && (end || (likely_end && !pending.has_final()))
+                {
+                    Some((line.clone(), false))
+                } else {
+                    predicted.map(|p| (p, true))
+                };
                 if end || !line.is_empty() {
                     if end {
                         timing.audio = x;
                     }
                     let _ = send.send(Event::Caption(id, line, end, immediate, timing));
                 }
-                if let Some(text) = request {
+                if let Some((text, speculative)) = request {
                     if let Some((dropped_id, dropped_due)) = translate.push(
                         TranslationJob {
                             id,
                             epoch,
                             line: text,
                             end,
+                            speculative,
                             due,
                         },
                         confirmed_only.load(Acquire),
@@ -884,7 +929,18 @@ impl Live {
                 cancel_tentative,
                 fast_decode,
                 reader,
-                |samples, limit, cancel| m.decode_draft(samples, limit, cancel),
+                |samples, limit, cancel| {
+                    let is_final = cancel.is_none();
+                    let res = m.decode_pass(samples, limit, is_final, cancel);
+                    if is_final {
+                        if let Ok(Some(ref text)) = res {
+                            if !text.is_empty() {
+                                m.set_context(text);
+                            }
+                        }
+                    }
+                    res
+                },
             );
         });
         state

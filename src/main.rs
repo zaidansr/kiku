@@ -7,11 +7,14 @@ mod dialogue;
 mod live;
 mod menu;
 mod paint;
+mod predict;
 mod pro;
 mod reading;
 mod schedule;
 mod speech;
 mod study;
+#[cfg(feature = "sweep")]
+mod sweep;
 mod transcripts;
 mod translate;
 mod ui;
@@ -51,6 +54,8 @@ fn run() -> anyhow::Result<()> {
     }
     match std::env::args().nth(1).as_deref() {
         Some("--test") => check::bench(dir),
+        #[cfg(feature = "sweep")]
+        Some("--sweep") => sweep::run(dir),
         Some("--demo-frames") => check::demo_frames(dir),
         Some("--packet-timing") => audio::packet_timing(),
         Some("--check-formats") => audio::check_formats(),

@@ -676,3 +676,36 @@ fn abort_callback_tracks_generation_mismatch() {
         assert!(state.aborted.load(Acquire));
     }
 }
+
+#[test]
+fn optimal_audio_ctx_scales_with_duration_and_stays_bounded() {
+    // 0.32s draft (16 frames) -> 96 (vs old fixed 256: ~2.7x less FFN, ~7x less attention)
+    assert_eq!(optimal_audio_ctx(16 * 320, false), 96);
+    // 1.0s draft (50 frames) -> 96
+    assert_eq!(optimal_audio_ctx(50 * 320, false), 96);
+    // 1.0s final -> floor 128
+    assert_eq!(optimal_audio_ctx(50 * 320, true), 128);
+    // 2.5s final (125 frames) -> 192
+    assert_eq!(optimal_audio_ctx(125 * 320, true), 192);
+    // 4.5s final (225 frames) -> capped at 256
+    assert_eq!(optimal_audio_ctx(225 * 320, true), 256);
+}
+
+#[test]
+fn transcript_sanitizer_strips_replacement_chars_prompt_echo_and_hallucinations() {
+    assert_eq!(
+        clean_transcript("暗闇の中にピラミッドが見え\u{FFFD}"),
+        "暗闇の中にピラミッドが見え"
+    );
+    assert_eq!(
+        strip_prompt_echo("今日はいい天気ですね。明日も晴れるよ", "今日はいい天気ですね。"),
+        "明日も晴れるよ"
+    );
+    assert_eq!(
+        strip_prompt_echo("全然違う話です", "今日はいい天気ですね。"),
+        "全然違う話です"
+    );
+    assert!(is_hallucination("ご視聴ありがとうございました。", 0.30, 16000));
+    assert!(is_hallucination("JR東日本E231系電車", 0.10, 8000));
+    assert!(!is_hallucination("今日はいい天気ですね。", 0.10, 32000));
+}

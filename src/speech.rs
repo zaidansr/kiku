@@ -110,7 +110,39 @@ extern "C" {
     fn whisper_full_get_segment_no_speech_prob(ctx: Ptr, id: i32) -> f32;
     fn whisper_free(ctx: Ptr);
 }
-pub struct Model(Option<Ptr>, pub i32, Vec<f32>, CString, Backend, bool);
+pub struct Model {
+    ctx: Option<Ptr>,
+    pub threads: i32,
+    scratch: Vec<f32>,
+    path: CString,
+    backend: Backend,
+    fast: bool,
+    context_prompt: Option<CString>,
+    context_text: String,
+    pub(crate) tuning: Tuning,
+}
+/// Decoder choices, separated so `--sweep` can measure each one on its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tuning {
+    /// Fixed encoder context; `None` sizes it to the clip.
+    pub ctx: Option<i32>,
+    pub prompt: bool,
+    /// Beam width for confirmed lines; 0 picks by hardware speed.
+    pub beam: i32,
+    pub fallback: bool,
+    pub filter: bool,
+}
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            ctx: None,
+            prompt: true,
+            beam: 0,
+            fallback: true,
+            filter: true,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     // Default whisper.cpp init requesting GPU + flash attention; CPU-only DLLs
@@ -299,7 +331,7 @@ impl Draft {
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<Recognition>> {
         self.recognize_with(samples, end, cancel, |input, limit, abort| {
-            m.decode_draft(input, limit, abort)
+            m.decode_pass(input, limit, end, abort)
         })
     }
     pub(crate) fn recognize_with<F>(
@@ -344,7 +376,7 @@ impl Draft {
 }
 impl Drop for Model {
     fn drop(&mut self) {
-        if let Some(ctx) = self.0.take() {
+        if let Some(ctx) = self.ctx.take() {
             unsafe { whisper_free(ctx) }
         }
     }
@@ -353,6 +385,76 @@ fn is_whisper_1_8_7(version: &str) -> bool {
     version
         .split(|c: char| !c.is_ascii_digit() && c != '.')
         .any(|part| part == "1.8.7")
+}
+/// Dynamically size Whisper's encoder context to the actual clip length.
+/// Each Whisper encoder frame is 20 ms (320 samples at 16 kHz).
+/// Keeping a 40-frame safety margin (rounded up to 32) cuts O(L^2) encoder
+/// attention by 2x-7x on short drafts and 1-2s utterances with zero clipping.
+pub(crate) fn optimal_audio_ctx(samples: usize, is_final: bool) -> i32 {
+    let frames = samples.div_ceil(320);
+    let min_ctx = if is_final { 128 } else { 96 };
+    let padded = (frames + 40).div_ceil(32) * 32;
+    padded.clamp(min_ctx, 256) as i32
+}
+fn sanitize_prompt_context(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // Keep the last 48 characters of confirmed Japanese dialogue as context.
+    let chars: Vec<char> = trimmed.chars().filter(|&c| c != '\0' && c != '\u{FFFD}').collect();
+    let start = chars.len().saturating_sub(48);
+    chars[start..].iter().collect()
+}
+fn strip_prompt_echo(text: &str, prompt: &str) -> String {
+    let t = text.trim();
+    if prompt.is_empty() || t.is_empty() {
+        return t.to_owned();
+    }
+    if let Some(rest) = t.strip_prefix(prompt) {
+        let cleaned = rest.trim_start_matches([' ', '　', '、', '。', ',']);
+        if !cleaned.is_empty() {
+            return cleaned.to_owned();
+        }
+    }
+    t.to_owned()
+}
+fn is_hallucination(text: &str, no_speech_prob: f32, sample_len: usize) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let bare = trimmed.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '。' | '、' | '！' | '？' | '!' | '?' | '.' | '…' | '♪' | '「' | '」' | '[' | ']' | '(' | ')')
+    });
+    if bare.is_empty() {
+        return true;
+    }
+    // Classic Japanese Whisper YouTube/TV subtitle hallucinations during music or silence.
+    const HALLUCINATIONS: &[&str] = &[
+        "ご視聴ありがとうございました",
+        "ご視聴ありがとうございます",
+        "視聴ありがとうございました",
+        "チャンネル登録お願いします",
+        "チャンネル登録よろしくお願いします",
+        "高評価お願いします",
+        "字幕",
+        "音楽",
+        "拍手",
+        "笑い",
+        "お疲れ様でした",
+        "お疲れ様です",
+        "おやすみなさい",
+        "JR東日本",
+    ];
+    let matched = HALLUCINATIONS.iter().any(|h| bare == *h || bare.starts_with(h));
+    if matched && (no_speech_prob >= 0.25 || sample_len <= 12800) {
+        return true;
+    }
+    if no_speech_prob >= 0.65 && bare.chars().count() <= 2 {
+        return true;
+    }
+    false
 }
 impl Model {
     fn init(path: &CStr, request_gpu: bool) -> Option<Ptr> {
@@ -364,6 +466,22 @@ impl Model {
             (!ctx.is_null()).then_some(ctx)
         }
     }
+    pub fn set_context(&mut self, recent_jp: &str) {
+        let clean = sanitize_prompt_context(recent_jp);
+        if clean.is_empty() {
+            self.context_text.clear();
+            self.context_prompt = None;
+        } else if let Ok(cs) = CString::new(clean.as_bytes()) {
+            self.context_text = clean;
+            self.context_prompt = Some(cs);
+        }
+    }
+    #[allow(dead_code)]
+    pub fn clear_context(&mut self) {
+        self.context_text.clear();
+        self.context_prompt = None;
+    }
+    #[allow(clippy::too_many_arguments)]
     fn run_whisper(
         ctx: Ptr,
         threads: i32,
@@ -371,6 +489,10 @@ impl Model {
         english: bool,
         audio_ctx: i32,
         limit: i32,
+        beam_size: i32,
+        temp_fallback: bool,
+        prompt: Option<(&CStr, &str)>,
+        filter: bool,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> DecodeOutcome<String> {
         let abort_state = cancel.map(|(gen, expected)| AbortState {
@@ -385,7 +507,8 @@ impl Model {
             return DecodeOutcome::Cancelled;
         }
         unsafe {
-            let mut p = whisper_full_default_params(0);
+            let strategy = if beam_size > 1 { 1 } else { 0 };
+            let mut p = whisper_full_default_params(strategy);
             p.audio_ctx = audio_ctx;
             p.threads = threads;
             p.no_context = true;
@@ -394,10 +517,16 @@ impl Model {
             p.no_timestamps = true;
             p.print = [false; 4];
             p.language = c"ja".as_ptr();
-            p.increment = 0.;
+            p.increment = if temp_fallback { 0.2 } else { 0. };
             p.best = 1;
+            if beam_size > 1 {
+                p.beam = beam_size;
+            }
             p.max_tokens = limit;
             p.suppress_nst = true;
+            if let Some((cs, _)) = prompt {
+                p.prompt = cs.as_ptr().cast_mut().cast();
+            }
             if let Some(state) = &abort_state {
                 p.abort_callback = Some(should_abort);
                 p.abort_callback_user_data = std::ptr::from_ref(state).cast_mut().cast();
@@ -419,13 +548,20 @@ impl Model {
                 if limit < 60 && whisper_full_n_tokens(ctx, i) >= limit {
                     return DecodeOutcome::Ok(String::new());
                 }
-                if whisper_full_get_segment_no_speech_prob(ctx, i) < 0.75 {
-                    text.push_str(
-                        &CStr::from_ptr(whisper_full_get_segment_text(ctx, i)).to_string_lossy(),
-                    );
+                let nsp = whisper_full_get_segment_no_speech_prob(ctx, i);
+                if nsp < 0.75 {
+                    let seg = CStr::from_ptr(whisper_full_get_segment_text(ctx, i)).to_string_lossy();
+                    if !filter || !is_hallucination(&seg, nsp, input.len()) {
+                        text.push_str(&seg);
+                    }
                 }
             }
-            DecodeOutcome::Ok(clean_transcript(text.trim()))
+            let cleaned = clean_transcript(text.trim());
+            let final_text = match prompt {
+                Some((_, raw)) => strip_prompt_echo(&cleaned, raw),
+                None => cleaned,
+            };
+            DecodeOutcome::Ok(final_text)
         }
     }
     pub fn open(dir: &Path) -> Result<Self> {
@@ -443,6 +579,8 @@ impl Model {
             } else {
                 dir.join("ggml-small-q5_1.bin")
             };
+            #[cfg(feature = "sweep")]
+            let model = std::env::var_os("KOTOBAR_SWEEP_MODEL").map_or(model, Into::into);
             let path = CString::new(model.to_string_lossy().as_bytes())?;
             let available = std::thread::available_parallelism().map_or(4, usize::from);
             let threads_env = std::env::var("KOTOBAR_WHISPER_THREADS").ok();
@@ -455,11 +593,23 @@ impl Model {
             let warmup_input = [0f32; 17760];
             let mut warmup_fast = false;
             let (ctx, backend) = open_backend(
-                config.cpu_only || !crate::pro::active(),
+                config.cpu_only || !(cfg!(feature = "sweep") || crate::pro::active()),
                 |gpu| Self::init(&path, gpu),
                 |ctx| {
                     let started = std::time::Instant::now();
-                    match Self::run_whisper(*ctx, config.threads, &warmup_input, false, 256, 60, None) {
+                    match Self::run_whisper(
+                        *ctx,
+                        config.threads,
+                        &warmup_input,
+                        false,
+                        optimal_audio_ctx(warmup_input.len(), false),
+                        60,
+                        1,
+                        false,
+                        None,
+                        false,
+                        None,
+                    ) {
                         DecodeOutcome::Ok(_) => {
                             warmup_fast = started.elapsed() <= std::time::Duration::from_millis(150);
                             Ok(())
@@ -471,25 +621,54 @@ impl Model {
                 |ctx| whisper_free(ctx),
             )
             .with_context(|| format!("Could not open the speech model in {}", dir.display()))?;
-            Ok(Self(Some(ctx), config.threads, Vec::new(), path, backend, warmup_fast))
+            Ok(Self {
+                ctx: Some(ctx),
+                threads: config.threads,
+                scratch: Vec::new(),
+                path,
+                backend,
+                fast: warmup_fast,
+                context_prompt: None,
+                context_text: String::new(),
+                tuning: Tuning::default(),
+            })
         }
     }
     pub(crate) fn is_fast(&self) -> bool {
-        self.5
+        self.fast
     }
     pub fn decode(&mut self, x: &[f32], english: bool) -> Result<String> {
-        self.tuned(x, english, if english { 0 } else { 256 })
+        let ctx = if english {
+            0
+        } else {
+            optimal_audio_ctx(x.len(), true)
+        };
+        self.tuned(x, english, ctx)
     }
     pub fn tuned(&mut self, x: &[f32], english: bool, ctx: i32) -> Result<String> {
-        Ok(self.limited(x, english, ctx, 60, None)?.unwrap_or_default())
+        Ok(self.limited(x, english, ctx, 60, true, None)?.unwrap_or_default())
     }
+    #[allow(dead_code)]
     pub(crate) fn decode_draft(
         &mut self,
         x: &[f32],
         limit: i32,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<String>> {
-        self.limited(x, false, 256, limit, cancel)
+        self.decode_pass(x, limit, false, cancel)
+    }
+    pub(crate) fn decode_pass(
+        &mut self,
+        x: &[f32],
+        limit: i32,
+        is_final: bool,
+        cancel: Option<(&AtomicUsize, usize)>,
+    ) -> Result<Option<String>> {
+        let ctx = self
+            .tuning
+            .ctx
+            .unwrap_or_else(|| optimal_audio_ctx(x.len(), is_final));
+        self.limited(x, false, ctx, limit, is_final, cancel)
     }
     fn limited(
         &mut self,
@@ -497,6 +676,7 @@ impl Model {
         english: bool,
         ctx: i32,
         limit: i32,
+        is_final: bool,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<String>> {
         if is_cancelled(cancel) {
@@ -507,22 +687,52 @@ impl Model {
         let input: &[f32] = if !needs_gain && x.len() >= 17760 {
             x
         } else {
-            self.2.clear();
-            self.2.extend_from_slice(x);
+            self.scratch.clear();
+            self.scratch.extend_from_slice(x);
             if needs_gain {
                 let gain = (0.1 / peak).min(32.);
-                self.2.iter_mut().for_each(|s| *s *= gain);
+                self.scratch.iter_mut().for_each(|s| *s *= gain);
             }
-            self.2.resize(self.2.len().max(17760), 0.);
-            &self.2
+            self.scratch.resize(self.scratch.len().max(17760), 0.);
+            &self.scratch
         };
-        let threads = self.1;
-        let path = &self.3;
+        let threads = self.threads;
+        let path = &self.path;
+        // Use beam_size=2 on fast (GPU) finals for stronger kanji/homophone accuracy,
+        // and enable temperature fallback on all finals to escape repetition loops.
+        let tuning = self.tuning;
+        let beam_size = match tuning.beam {
+            _ if !is_final || english => 1,
+            0 if self.fast => 2,
+            n => n.max(1),
+        };
+        let temp_fallback = tuning.fallback && is_final && !english;
+        let prompt = if !english && tuning.prompt {
+            self.context_prompt
+                .as_deref()
+                .map(|cs| (cs, self.context_text.as_str()))
+        } else {
+            None
+        };
         run_with_runtime_fallback(
-            &mut self.0,
-            &mut self.4,
+            &mut self.ctx,
+            &mut self.backend,
             cancel,
-            |handle| Self::run_whisper(*handle, threads, input, english, ctx, limit, cancel),
+            |handle| {
+                Self::run_whisper(
+                    *handle,
+                    threads,
+                    input,
+                    english,
+                    ctx,
+                    limit,
+                    beam_size,
+                    temp_fallback,
+                    prompt,
+                    tuning.filter,
+                    cancel,
+                )
+            },
             || Self::init(path, false),
             |handle| unsafe { whisper_free(handle) },
         )
@@ -532,7 +742,7 @@ impl Model {
 // Restrict loop detection to one decoder output. Never discard a later
 // utterance just because it matches an earlier line.
 fn clean_transcript(text: &str) -> String {
-    let mut chars: Vec<_> = text.chars().collect();
+    let mut chars: Vec<_> = text.chars().filter(|&c| c != '\u{FFFD}').collect();
     for start in 0..chars.len() {
         if start + 15 > chars.len() {
             break;

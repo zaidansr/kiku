@@ -43,6 +43,17 @@ struct Node {
     feat: usize,
     id: usize,
 }
+#[derive(Default)]
+struct ViterbiScratch {
+    paths: Vec<Vec<Node>>,
+    best_for_left: Vec<(usize, i32, usize)>,
+    cache_map: std::collections::HashMap<String, Vec<Word>>,
+    cache_order: std::collections::VecDeque<String>,
+}
+thread_local! {
+    static SCRATCH: std::cell::RefCell<ViterbiScratch> =
+        std::cell::RefCell::new(ViterbiScratch::default());
+}
 impl Reader {
     #[cfg(not(any(target_arch = "wasm32", kotobar_packed)))]
     pub fn open(dir: &Path) -> Result<Self> {
@@ -76,172 +87,212 @@ impl Reader {
         short(&self.cost, 4 + (a + self.stride * b) * 2)
     }
     pub fn words(&self, text: &str) -> Vec<Word> {
-        let mut paths = vec![Vec::<Node>::new(); text.len() + 1];
-        paths[0].push(Node::default());
-        let d = &self.dic;
-        let mut best_for_left: Vec<(usize, i32, usize)> = Vec::new();
-        for (i, ch) in text.char_indices() {
-            best_for_left.clear();
-            let mut push_choice =
-                |paths: &mut [Vec<Node>], end: usize, left: usize, right: usize, delta: i32, feat: usize, id: usize| {
-                let (base_cost, index) = match best_for_left.iter().find(|(l, _, _)| *l == left) {
-                    Some(&(_, c, idx)) => (c, idx),
-                    None => {
-                        let (c, idx) = paths[i]
-                            .iter()
-                            .enumerate()
-                            .map(|(k, n)| (n.cost + self.connection(n.right, left), k))
-                            .min()
-                            .unwrap();
-                        best_for_left.push((left, c, idx));
-                        (c, idx)
-                    }
-                };
-                paths[end].push(Node {
-                    right,
-                    cost: base_cost + delta,
-                    prev: i,
-                    index,
-                    feat,
-                    id,
-                });
-            };
-            push_choice(&mut paths, i + ch.len_utf8(), 0, 0, 19000, 0, 0);
-            let mut base = u32at(d, 72);
-            for (j, b) in text.as_bytes()[i..].iter().enumerate() {
-                let offset = 72 + (base + *b as usize + 1) * 8;
-                if offset + 8 > self.token || u32at(d, offset + 4) != base {
-                    break;
-                }
-                base = u32at(d, offset);
-                if base >= self.token / 8 {
-                    break;
-                }
-                let end = 72 + 8 * base;
-                let v = u32at(d, end) as i32;
-                if v < 0 && u32at(d, end + 4) == base {
-                    let key = (!v) as usize;
-                    for k in 0..(key & 255) {
-                        let pos = self.token + 16 * ((key >> 8) + k);
-                        push_choice(
-                            &mut paths,
-                            i + j + 1,
-                            short(d, pos) as usize,
-                            short(d, pos + 2) as usize,
-                            short(d, pos + 6),
-                            self.feature + u32at(d, pos + 8),
-                            (key >> 8) + k + 1,
-                        );
-                    }
-                }
-            }
+        if text.is_empty() {
+            return Vec::new();
         }
-        let mut pos = text.len();
-        let mut n = paths[pos]
-            .iter()
-            .min_by_key(|n| n.cost + self.connection(n.right, 0))
-            .unwrap();
-        let mut stack = Vec::with_capacity(text.len() / 3 + 1);
-        while pos > 0 {
-            let s = &text[n.prev..pos];
-            let fields = if n.feat == 0 {
-                ""
-            } else {
-                std::str::from_utf8(d[n.feat..].split(|b| *b == 0).next().unwrap()).unwrap_or("")
-            };
-            stack.push((s, fields, gloss(n.id), &text[pos..]));
-            pos = n.prev;
-            n = &paths[pos][n.index];
-        }
-        let mut out: Vec<Word> = Vec::with_capacity(stack.len());
-        for (s, f, meaning, tail) in stack.into_iter().rev() {
-            if s.trim().is_empty() {
-                continue;
+        SCRATCH.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            if let Some(hit) = sc.cache_map.get(text) {
+                return hit.clone();
             }
-            if s.chars().all(|c| "。！？、!?.,…「」〜".contains(c)) && !out.is_empty() {
-                let w = out.last_mut().unwrap();
-                w[0] += s;
-                w[1] += s;
-                w[2] += &s
-                    .replace('。', ".")
-                    .replace('、', ",")
-                    .replace('？', "?")
-                    .replace('！', "!");
-                continue;
+            let needed = text.len() + 1;
+            if sc.paths.len() < needed {
+                sc.paths.resize_with(needed, Vec::new);
             }
-            let kana = match s {
-                "私" => "わたし",
-                "日本" => "にほん",
-                "良い" => "いい",
-                "明日" => "あした",
-                _ => f
-                    .split(',')
-                    .nth(if cfg!(any(target_arch = "wasm32", kotobar_packed)) { 1 } else { 17 })
-                    .filter(|k| *k != "*")
-                    .unwrap_or(s),
-            };
-            let mut hira = kana.to_hiragana();
-            let mut surface = s.to_owned();
-            let mut en = meaning.to_owned();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if s == "殺" && out.last().is_some_and(|w| w[0] == "毒") {
-                    out.pop();
-                    surface = "毒殺".into();
-                }
-                match surface.as_str() {
-                    "毒殺" => {
-                        hira = "どくさつ".into();
-                        en = "poisoning".into();
-                    }
-                    "本当" if tail.starts_with('に') => en = "really".into(),
-                    "に" if out.last().is_some_and(|w| w[0] == "本当") => en.clear(),
-                    "黒幕"
-                        if out.iter().any(|w| {
-                            matches!(w[0].as_str(), "毒殺" | "事件" | "犯人" | "陰謀")
-                        }) =>
+            for slot in &mut sc.paths[..needed] {
+                slot.clear();
+            }
+            sc.paths[0].push(Node::default());
+            let d = &self.dic;
+            let ViterbiScratch {
+                paths,
+                best_for_left,
+                ..
+            } = &mut *sc;
+            for (i, ch) in text.char_indices() {
+                best_for_left.clear();
+                let mut push_choice = |paths: &mut [Vec<Node>],
+                                       end: usize,
+                                       left: usize,
+                                       right: usize,
+                                       delta: i32,
+                                       feat: usize,
+                                       id: usize| {
+                    let (base_cost, index) = match best_for_left.iter().find(|(l, _, _)| *l == left)
                     {
-                        en = "mastermind".into()
+                        Some(&(_, c, idx)) => (c, idx),
+                        None => {
+                            let (c, idx) = paths[i]
+                                .iter()
+                                .enumerate()
+                                .map(|(k, n)| (n.cost + self.connection(n.right, left), k))
+                                .min()
+                                .unwrap();
+                            best_for_left.push((left, c, idx));
+                            (c, idx)
+                        }
+                    };
+                    paths[end].push(Node {
+                        right,
+                        cost: base_cost + delta,
+                        prev: i,
+                        index,
+                        feat,
+                        id,
+                    });
+                };
+                push_choice(paths, i + ch.len_utf8(), 0, 0, 19000, 0, 0);
+                let mut base = u32at(d, 72);
+                for (j, b) in text.as_bytes()[i..].iter().enumerate() {
+                    let offset = 72 + (base + *b as usize + 1) * 8;
+                    if offset + 8 > self.token || u32at(d, offset + 4) != base {
+                        break;
                     }
-                    "騒ぎ" if out.last().is_some_and(|w| w[0] == "毒殺") => {
-                        en = "incident".into()
+                    base = u32at(d, offset);
+                    if base >= self.token / 8 {
+                        break;
                     }
-                    _ => {}
+                    let end = 72 + 8 * base;
+                    let v = u32at(d, end) as i32;
+                    if v < 0 && u32at(d, end + 4) == base {
+                        let key = (!v) as usize;
+                        for k in 0..(key & 255) {
+                            let pos = self.token + 16 * ((key >> 8) + k);
+                            push_choice(
+                                paths,
+                                i + j + 1,
+                                short(d, pos) as usize,
+                                short(d, pos + 2) as usize,
+                                short(d, pos + 6),
+                                self.feature + u32at(d, pos + 8),
+                                (key >> 8) + k + 1,
+                            );
+                        }
+                    }
                 }
             }
-            if out
-                .last()
-                .is_some_and(|v| v[1].ends_with('っ') || (v[0] == "日本" && s == "語"))
-            {
-                let prev = out.pop().unwrap();
-                hira.insert_str(0, &prev[1]);
-                surface.insert_str(0, &prev[0]);
-                en = if surface == "日本語" {
-                    "Japanese".into()
-                } else if s == "た" {
-                    format!("{} (past)", prev[3])
+            let mut pos = text.len();
+            let mut n = paths[pos]
+                .iter()
+                .min_by_key(|n| n.cost + self.connection(n.right, 0))
+                .unwrap();
+            let mut stack = Vec::with_capacity(text.len() / 3 + 1);
+            while pos > 0 {
+                let s = &text[n.prev..pos];
+                let fields = if n.feat == 0 {
+                    ""
                 } else {
-                    prev[3].clone()
+                    std::str::from_utf8(d[n.feat..].split(|b| *b == 0).next().unwrap())
+                        .unwrap_or("")
                 };
+                stack.push((s, fields, gloss(n.id), &text[pos..]));
+                pos = n.prev;
+                n = &paths[pos][n.index];
             }
-            let roma = match s {
-                "こんにちは" => "konnichiwa".into(),
-                "こんばんは" => "konbanwa".into(),
-                "は" if f.starts_with("助詞,") => "wa".into(),
-                "へ" if f.starts_with("助詞,") => "e".into(),
-                "を" => "o".into(),
-                _ => hira.to_romaji(),
-            };
-            if s == "の" && tail.trim_start().starts_with(['？', '?']) {
-                en = "question".into()
+            let mut out: Vec<Word> = Vec::with_capacity(stack.len());
+            for (s, f, meaning, tail) in stack.into_iter().rev() {
+                if s.trim().is_empty() {
+                    continue;
+                }
+                if s.chars().all(|c| "。！？、!?.,…「」〜".contains(c)) && !out.is_empty() {
+                    let w = out.last_mut().unwrap();
+                    w[0] += s;
+                    w[1] += s;
+                    w[2] += &s
+                        .replace('。', ".")
+                        .replace('、', ",")
+                        .replace('？', "?")
+                        .replace('！', "!");
+                    continue;
+                }
+                let kana = match s {
+                    "私" => "わたし",
+                    "日本" => "にほん",
+                    "良い" => "いい",
+                    "明日" => "あした",
+                    _ => f
+                        .split(',')
+                        .nth(if cfg!(any(target_arch = "wasm32", kotobar_packed)) {
+                            1
+                        } else {
+                            17
+                        })
+                        .filter(|k| *k != "*")
+                        .unwrap_or(s),
+                };
+                let mut hira = kana.to_hiragana();
+                let mut surface = s.to_owned();
+                let mut en = meaning.to_owned();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if s == "殺" && out.last().is_some_and(|w| w[0] == "毒") {
+                        out.pop();
+                        surface = "毒殺".into();
+                    }
+                    match surface.as_str() {
+                        "毒殺" => {
+                            hira = "どくさつ".into();
+                            en = "poisoning".into();
+                        }
+                        "本当" if tail.starts_with('に') => en = "really".into(),
+                        "に" if out.last().is_some_and(|w| w[0] == "本当") => en.clear(),
+                        "黒幕"
+                            if out.iter().any(|w| {
+                                matches!(w[0].as_str(), "毒殺" | "事件" | "犯人" | "陰謀")
+                            }) =>
+                        {
+                            en = "mastermind".into()
+                        }
+                        "騒ぎ" if out.last().is_some_and(|w| w[0] == "毒殺") => {
+                            en = "incident".into()
+                        }
+                        _ => {}
+                    }
+                }
+                if out
+                    .last()
+                    .is_some_and(|v| v[1].ends_with('っ') || (v[0] == "日本" && s == "語"))
+                {
+                    let prev = out.pop().unwrap();
+                    hira.insert_str(0, &prev[1]);
+                    surface.insert_str(0, &prev[0]);
+                    en = if surface == "日本語" {
+                        "Japanese".into()
+                    } else if s == "た" {
+                        format!("{} (past)", prev[3])
+                    } else {
+                        prev[3].clone()
+                    };
+                }
+                let roma = match s {
+                    "こんにちは" => "konnichiwa".into(),
+                    "こんばんは" => "konbanwa".into(),
+                    "は" if f.starts_with("助詞,") => "wa".into(),
+                    "へ" if f.starts_with("助詞,") => "e".into(),
+                    "を" => "o".into(),
+                    _ => hira.to_romaji(),
+                };
+                if s == "の" && tail.trim_start().starts_with(['？', '?']) {
+                    en = "question".into()
+                }
+                if matches!(s, "ください" | "下さい")
+                    && out.last().is_some_and(|v| v[1].ends_with(['て', 'で']))
+                {
+                    en = "please".into();
+                }
+                out.push([surface, hira, roma, en]);
             }
-            if matches!(s, "ください" | "下さい")
-                && out.last().is_some_and(|v| v[1].ends_with(['て', 'で']))
-            {
-                en = "please".into();
+            if text.len() <= 256 {
+                if sc.cache_map.len() >= 256 {
+                    if let Some(old) = sc.cache_order.pop_front() {
+                        sc.cache_map.remove(&old);
+                    }
+                }
+                let key = text.to_owned();
+                sc.cache_order.push_back(key.clone());
+                sc.cache_map.insert(key, out.clone());
             }
-            out.push([surface, hira, roma, en]);
-        }
-        out
+            out
+        })
     }
 }

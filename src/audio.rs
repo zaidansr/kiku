@@ -292,6 +292,110 @@ fn unsupported_format_falls_back_to_pcm() {
     }
 }
 
+/// Zero-allocation audio conditioner + fractional linear resampler to 16 kHz.
+/// Applies an 80 Hz high-pass filter (removes DC/BGM rumble) and, when
+/// downsampling from >16 kHz, a 2nd-order Butterworth anti-aliasing low-pass
+/// filter at 7.2 kHz so high-frequency music/SFX never alias into speech formants.
+struct Resampler {
+    rate: u32,
+    hp_alpha: f32,
+    hp_prev_x: f32,
+    hp_prev_y: f32,
+    lp_active: bool,
+    lp_b0: f32,
+    lp_b1: f32,
+    lp_b2: f32,
+    lp_a1: f32,
+    lp_a2: f32,
+    lp_z1: f32,
+    lp_z2: f32,
+    prev: f32,
+    has_prev: bool,
+    step: f64,
+    pos: f64,
+}
+impl Resampler {
+    fn new(rate: u32) -> Self {
+        let fs = rate.max(16000) as f64;
+        // 80 Hz 1st-order high-pass filter.
+        let rc = 1.0 / (2.0 * std::f64::consts::PI * 80.0);
+        let dt = 1.0 / fs;
+        let hp_alpha = (rc / (rc + dt)) as f32;
+
+        // 2nd-order Butterworth low-pass at 7.2 kHz when downsampling.
+        let lp_active = rate > 16000;
+        let (lp_b0, lp_b1, lp_b2, lp_a1, lp_a2) = if lp_active {
+            let fc = 7200.0_f64.min(fs * 0.45);
+            let k = (std::f64::consts::PI * fc / fs).tan();
+            let k2 = k * k;
+            let norm = 1.0 / (1.0 + std::f64::consts::SQRT_2 * k + k2);
+            let b0 = (k2 * norm) as f32;
+            let b1 = (2.0 * k2 * norm) as f32;
+            let b2 = b0;
+            let a1 = (2.0 * (k2 - 1.0) * norm) as f32;
+            let a2 = ((1.0 - std::f64::consts::SQRT_2 * k + k2) * norm) as f32;
+            (b0, b1, b2, a1, a2)
+        } else {
+            (1., 0., 0., 0., 0.)
+        };
+
+        Self {
+            rate,
+            hp_alpha,
+            hp_prev_x: 0.,
+            hp_prev_y: 0.,
+            lp_active,
+            lp_b0,
+            lp_b1,
+            lp_b2,
+            lp_a1,
+            lp_a2,
+            lp_z1: 0.,
+            lp_z2: 0.,
+            prev: 0.,
+            has_prev: false,
+            step: rate as f64 / 16000.0,
+            pos: 0.0,
+        }
+    }
+    #[inline]
+    fn filter(&mut self, x: f32) -> f32 {
+        let hp = self.hp_alpha * (self.hp_prev_y + x - self.hp_prev_x);
+        self.hp_prev_x = x;
+        self.hp_prev_y = hp;
+        if !self.lp_active {
+            return hp;
+        }
+        // Direct Form II Transposed biquad.
+        let y = self.lp_b0 * hp + self.lp_z1;
+        self.lp_z1 = self.lp_b1 * hp - self.lp_a1 * y + self.lp_z2;
+        self.lp_z2 = self.lp_b2 * hp - self.lp_a2 * y;
+        y
+    }
+    #[inline]
+    fn push(&mut self, mono: f32, mut emit_sample: impl FnMut(f32)) {
+        let curr = self.filter(mono);
+        if self.rate == 16000 {
+            emit_sample(curr);
+            return;
+        }
+        if !self.has_prev {
+            self.prev = curr;
+            self.has_prev = true;
+            emit_sample(curr);
+            self.pos = self.step;
+            return;
+        }
+        while self.pos <= 1.0 {
+            let t = self.pos as f32;
+            emit_sample(self.prev + (curr - self.prev) * t);
+            self.pos += self.step;
+        }
+        self.pos -= 1.0;
+        self.prev = curr;
+    }
+}
+
 fn capture_once(
     id: usize,
     active: &AtomicUsize,
@@ -309,7 +413,8 @@ fn capture_once(
         let stream: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
         let mut block = Vec::with_capacity(320);
-        let (mut phase, mut sum, mut count) = (0u32, 0f32, 0u32);
+        let mut resampler = Resampler::new(rate);
+        let inv_ch = 1.0 / channels as f32;
         let mut last = Instant::now();
         while active.load(Ordering::Relaxed) == id {
             if stream.GetNextPacketSize()? == 0 {
@@ -333,31 +438,25 @@ fn capture_once(
             let (mut buf, mut frames, mut flags) = (ptr::null_mut(), 0, 0);
             stream.GetBuffer(&mut buf, &mut frames, &mut flags, None, None)?;
             for i in 0..frames as usize {
+                let mut mono = 0f32;
                 if flags & 2 == 0 && !buf.is_null() {
                     for c in 0..channels {
                         let j = i * channels + c;
-                        sum += if bits == 32 {
+                        mono += if bits == 32 {
                             buf.cast::<f32>().add(j).read_unaligned()
                         } else {
                             buf.cast::<i16>().add(j).read_unaligned() as f32 / 32768.
                         };
                     }
+                    mono *= inv_ch;
                 }
-                count += 1;
-                phase += 16000;
-                if phase >= rate {
-                    let sample = sum / (count as usize * channels) as f32;
-                    while phase >= rate {
-                        phase -= rate;
-                        block.push(sample);
-                        if block.len() == 320 {
-                            emit(&block);
-                            block.clear();
-                        }
+                resampler.push(mono, |sample| {
+                    block.push(sample);
+                    if block.len() == 320 {
+                        emit(&block);
+                        block.clear();
                     }
-                    count = 0;
-                    sum = 0.;
-                }
+                });
             }
             stream.ReleaseBuffer(frames)?;
             last = Instant::now();
@@ -412,7 +511,11 @@ pub struct Phrases {
     speech: usize,
     next: usize,
     onset: usize,
+    /// Longest utterance in 20 ms blocks; 0 means the default.
+    pub(crate) limit: usize,
+    pub(crate) patience: usize,
 }
+const LIMIT: usize = 225;
 impl Phrases {
     pub fn listening() -> Self {
         Self {
@@ -492,19 +595,23 @@ impl Phrases {
         } else {
             6
         };
+        let pause = pause + self.patience;
+        let limit = if self.limit == 0 { LIMIT } else { self.limit };
         // Prefer a sustained level dip near the end of the model window
         // over cutting across a loud syllable at the hard deadline.
-        self.dip = if n >= 180 && level < self.background.peak * 0.20 {
+        self.dip = if n >= limit * 4 / 5 && level < self.background.peak * 0.20 {
             self.dip + 1
         } else {
             0
         };
-        let end = self.quiet >= pause || n >= 225 || (self.dip >= 6 && self.quiet == 0);
+        let end = self.quiet >= pause || n >= limit || (self.dip >= 6 && self.quiet == 0);
         if end {
             let mut old = std::mem::take(self);
             self.voice = old.voice;
             self.background = old.background;
-            self.buf = Vec::with_capacity(225 * 320);
+            self.limit = old.limit;
+            self.patience = old.patience;
+            self.buf = Vec::with_capacity(limit * 320);
             // Match the tentative input exactly when speech did not resume.
             if old.quiet >= pause {
                 old.buf.truncate(old.buf.len() - (old.quiet - 5) * 320);
@@ -521,7 +628,7 @@ impl Phrases {
             return Some((draft, false));
         }
         // Leave the worker free for the imminent final on long phrases.
-        if loud && n < 210 && elapsed >= self.next.max(13) && self.speech >= 9 {
+        if loud && n < limit - 15 && elapsed >= self.next.max(13) && self.speech >= 9 {
             // Keep short drafts responsive, then leave more time for
             // decoding as the phrase grows.
             self.next = elapsed

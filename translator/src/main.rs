@@ -31,7 +31,7 @@ impl Translator {
         let threads = std::env::var("KOTOBAR_THREADS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(2)
+            .unwrap_or_else(|| (available / 2).clamp(2, 4))
             .clamp(1, available.min(8));
         ort::init_from(dir.join("onnxruntime-1.20.1.dll").to_string_lossy())
             .with_global_thread_pool(

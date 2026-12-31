@@ -259,6 +259,10 @@ function page() {
   $('save').hidden = !!session;
   $('book').hidden = false;
   render($('page'),lines[index]); starLabels();
+  for (let i = index + 1; i <= index + 2 && i < lines.length; i++) {
+    const row = lines[i];
+    if (row && !row.words && row.jp) readJapanese(row.jp).then(w => { row.words = w; }).catch(() => {});
+  }
 }
 function openLines(input,stored=null,startAt=0) {
   if (!input.length) return notify('No Japanese found. Try Japanese text, SRT, VTT or a KotoBar transcript.');
