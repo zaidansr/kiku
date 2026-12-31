@@ -1,0 +1,120 @@
+name: Speech model comparison
+on:
+  push:
+    branches: [cloud-sweep]
+    paths: [scripts/sweep/models.txt]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  kit:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the public Beta 9 runtime, speech sets
+        run: |
+          set -euo pipefail
+          mkdir -p dl kit
+          get() { curl -fsSL --retry 5 -o "$1" "$2"; echo "$3  $1" | sha256sum -c; }
+          get dl/app.zip https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBar-Windows-x64-beta.zip 3f041d6d2616ce37906ba0dc4dd87d07b54288123991c5620fa9ee09390bc5e0
+          base=https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp
+          get dl/dev.tar.gz $base/audio/dev.tar.gz 2547f19203e1272aeba99c2235326fea525d6cfb9348bafbea2c3a7929e8e441
+          curl -fsSL --retry 5 -o dl/dev.tsv $base/dev.tsv
+          7z x -y -odl/app dl/app.zip >/dev/null
+          app=$(dirname "$(find dl/app -name whisper.dll | head -1)")
+          cp -r "$app" kit/app
+          cp -r "$(dirname "$app")/translator" kit/translator
+          tar xzf dl/dev.tar.gz -C kit
+          python scripts/sweep/prepare.py dl/dev.tsv kit/dev kit
+          curl -fsSL --retry 5 -o dl/tv.parquet https://huggingface.co/datasets/japanese-asr/ja_asr.reazonspeech_test/resolve/main/data/test-00000-of-00002.parquet
+          pip install -q pyarrow soundfile numpy
+          python scripts/sweep/broadcast.py dl/tv.parquet kit 250
+      - name: Build the sweep tool
+        run: cargo build --release --locked --features sweep && cp target/release/kotobar.exe kit/app/kotobar.exe
+      - name: Cut the phrases
+        run: |
+          mkdir -p work
+          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --clips kit/mixed.txt kit/clips 300 2>/dev/null || { cat work/failed.txt; exit 1; }
+          wc -l kit/clips/index.jsonl
+      - uses: actions/upload-artifact@v4
+        with: { name: kit, path: kit, retention-days: 3, compression-level: 1 }
+  whisper:
+    needs: kit
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: kit, path: kit }
+      - run: |
+          mkdir -p work
+          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --sweep kit/mixed.txt 00-whisper-small.jsonl whisper-small-now:limit=300,window=384 >log 2>&1 || { tail log; cat work/failed.txt; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: result-whisper, path: 00-whisper-small.jsonl }
+  model:
+    needs: kit
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: parakeet-ja, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8.tar.bz2" }
+          - { name: haas15-int8, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int8.tar.bz2" }
+          - { name: haas15-int4, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int4.tar.bz2" }
+          - { name: tinyasr, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-tiny-asr-zapformer-ja-int8.tar.bz2" }
+          - { name: sensevoice, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2" }
+          - { name: moonshine-base, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27.tar.bz2" }
+          - { name: qwen3-0.6b, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2" }
+          - { name: reazon-k2, url: "reazon" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: kit, path: kit }
+      - name: Transcribe the same phrases
+        env:
+          NAME: ${{ matrix.name }}
+          URL: ${{ matrix.url }}
+          PYTHONIOENCODING: utf8
+        run: |
+          set -euo pipefail
+          pip install -q sherpa-onnx numpy
+          mkdir -p model work
+          if [ "$URL" = reazon ]; then
+            b=https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main
+            for f in encoder-epoch-99-avg-1.int8.onnx decoder-epoch-99-avg-1.int8.onnx joiner-epoch-99-avg-1.int8.onnx tokens.txt; do curl -fsSL --retry 5 -o model/$f $b/$f; done
+          else
+            curl -fsSL --retry 5 -o m.tar.bz2 "$URL"; tar xjf m.tar.bz2 -C model
+          fi
+          du -sm model
+          python scripts/sweep/models.py "$NAME" model kit/clips "$NAME.jsonl"
+          # The current model on this same machine, so speeds can be compared.
+          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --sweep kit/timing.txt "time-$NAME.jsonl" ref:limit=300,window=384 >log 2>&1 || cat work/failed.txt
+          python - <<'P'
+          import json, os, statistics as st
+          n = os.environ["NAME"]
+          read = lambda f: {(r["file"], r["at"]): r["us"] / 1000 for r in map(json.loads, open(f, encoding="utf8")) if r["end"]}
+          a, b = read(f"{n}.jsonl"), read(f"time-{n}.jsonl")
+          k = [x for x in b if x in a]
+          print(f"SPEED {n}: {st.median(a[x] for x in k):.0f} ms, current model {st.median(b[x] for x in k):.0f} ms, {sum(b[x] for x in k) / sum(a[x] for x in k):.1f}x faster on {len(k)} phrases")
+          P
+      - uses: actions/upload-artifact@v4
+        with: { name: "result-${{ matrix.name }}", path: "${{ matrix.name }}.jsonl" }
+  report:
+    needs: [whisper, model]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: kit, path: kit }
+      - uses: actions/download-artifact@v4
+        with: { pattern: result-*, path: results, merge-multiple: true }
+      - run: |
+          pip install -q fugashi unidic-lite
+          python3 scripts/sweep/compare.py kit/refs.json results/*.jsonl | tee report.txt
+          { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

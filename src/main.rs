@@ -61,6 +61,8 @@ fn run() -> anyhow::Result<()> {
         Some("--profile") => sweep::profile(dir),
         #[cfg(feature = "sweep")]
         Some("--cost") => sweep::cost(dir),
+        #[cfg(feature = "sweep")]
+        Some("--clips") => sweep::clips(dir),
         Some("--demo-frames") => check::demo_frames(dir),
         Some("--packet-timing") => audio::packet_timing(),
         Some("--check-formats") => audio::check_formats(),

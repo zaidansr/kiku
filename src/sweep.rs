@@ -312,3 +312,27 @@ pub fn cost(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Save the phrases KotoBar would cut, so other models hear the same audio.
+/// `kotobar --clips <list> <out dir> <limit>`
+pub fn clips(_: &Path) -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    anyhow::ensure!(args.len() == 3, "Expected a list, a folder and a limit");
+    let list = std::fs::read_to_string(&args[0])?;
+    let files: Vec<&str> = list.lines().filter(|l| !l.is_empty()).collect();
+    let source = Source { limit: args[2].parse()?, ..Source::default() };
+    let out = Path::new(&args[1]);
+    std::fs::create_dir_all(out)?;
+    let mut index = std::io::BufWriter::new(std::fs::File::create(out.join("index.jsonl"))?);
+    let mut n = 0;
+    for (path, clips) in files.iter().zip(segment(&files, source)?) {
+        for (clip, end, at) in clips {
+            let name = format!("{n}.f32");
+            let raw: Vec<u8> = clip.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(out.join(&name), raw)?;
+            writeln!(index, "{}", serde_json::json!({"clip": name, "file": path, "end": end, "at": at}))?;
+            n += 1;
+        }
+    }
+    Ok(index.flush()?)
+}
