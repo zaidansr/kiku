@@ -19,10 +19,9 @@ jobs:
       - name: Fetch the public Beta 9 runtime, speech set and turbo model
         run: |
           set -euo pipefail
-          mkdir -p dl kit turbo
+          mkdir -p dl kit
           get() { curl -fsSL --retry 5 -o "$1" "$2"; echo "$3  $1" | sha256sum -c; }
           get dl/app.zip https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBar-Windows-x64-beta.zip 3f041d6d2616ce37906ba0dc4dd87d07b54288123991c5620fa9ee09390bc5e0
-          get turbo/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin 394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2
           base=https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp
           get dl/dev.tar.gz $base/audio/dev.tar.gz 2547f19203e1272aeba99c2235326fea525d6cfb9348bafbea2c3a7929e8e441
           curl -fsSL --retry 5 -o dl/dev.tsv $base/dev.tsv
@@ -36,8 +35,6 @@ jobs:
         run: cargo build --release --locked --features sweep && cp target/release/kotobar.exe kit/app/kotobar.exe
       - uses: actions/upload-artifact@v4
         with: { name: kit, path: kit, retention-days: 3, compression-level: 1 }
-      - uses: actions/upload-artifact@v4
-        with: { name: turbo, path: turbo, retention-days: 3, compression-level: 0 }
   tests:
     needs: kit
     runs-on: windows-latest
@@ -59,23 +56,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "30-limit4.5s", keys: "limit=225,drafts=1", model: small, list: all }
-          - { name: "31-limit6s", keys: "limit=300,drafts=1", model: small, list: all }
-          - { name: "32-limit8s", keys: "limit=400,drafts=1", model: small, list: all }
-          - { name: "33-limit10s", keys: "limit=500", model: small, list: all }
-          - { name: "34-6s-window320", keys: "limit=300,window=320", model: small, list: all }
-          - { name: "35-hiss-box", keys: "limit=300,resample=1,hiss=5", model: small, list: all }
-          - { name: "36-hiss-filter", keys: "limit=300,resample=2,hiss=5", model: small, list: all }
-          - { name: "37-clean-box", keys: "limit=300,resample=1", model: small, list: all }
-          - { name: "38-clean-filter", keys: "limit=300,resample=2", model: small, list: all }
-          - { name: "39-turbo-8s", keys: "limit=400", model: turbo, list: one }
+          - { name: "40-6s-w384", keys: "limit=300,window=384", model: small, list: one }
+          - { name: "41-6s-w448", keys: "limit=300,window=448", model: small, list: one }
+          - { name: "42-6s-w512", keys: "limit=300,window=512", model: small, list: one }
+          - { name: "43-6s-spare64", keys: "limit=300,spare=64", model: small, list: one }
+          - { name: "44-6s-spare84", keys: "limit=300,spare=84", model: small, list: one }
+          - { name: "45-6s-spare128", keys: "limit=300,spare=128", model: small, list: one }
+          - { name: "46-8s-spare84", keys: "limit=400,spare=84", model: small, list: one }
+          - { name: "47-8s-spare128", keys: "limit=400,spare=128", model: small, list: one }
+          - { name: "48-hiss-box", keys: "limit=300,window=384,resample=1,hiss=5", model: small, list: one }
+          - { name: "49-hiss-filter", keys: "limit=300,window=384,resample=2,hiss=5", model: small, list: one }
+          - { name: "50-clean-box", keys: "limit=300,window=384,resample=1", model: small, list: one }
+          - { name: "51-clean-filter", keys: "limit=300,window=384,resample=2", model: small, list: one }
+          - { name: "52-base", keys: "limit=300,window=384", model: base, list: one }
+          - { name: "53-tiny", keys: "limit=300,window=384", model: tiny, list: one }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/download-artifact@v4
         with: { name: kit, path: kit }
-      - uses: actions/download-artifact@v4
-        if: matrix.model == 'turbo'
-        with: { name: turbo, path: turbo }
       - name: Transcribe
         env:
           MSYS2_ARG_CONV_EXCL: '*'
@@ -85,11 +83,29 @@ jobs:
           MODEL: ${{ matrix.model }}
         run: |
           mkdir -p work
-          if [ "$MODEL" = turbo ]; then export KOTOBAR_SWEEP_MODEL=turbo/turbo.bin; fi
+          if [ "$MODEL" != small ]; then
+            curl -fsSL --retry 5 -o model.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$MODEL-q5_1.bin"
+            export KOTOBAR_SWEEP_MODEL=model.bin
+          fi
           kit/app/kotobar.exe --sweep "$LIST" "$OUT" "$CONFIG" >sweep.log 2>&1 || { tail -20 sweep.log; cat work/failed.txt; exit 1; }
           wc -l "$OUT"
       - uses: actions/upload-artifact@v4
         with: { name: "result-${{ matrix.name }}", path: "${{ matrix.name }}.jsonl" }
+  cost:
+    needs: kit
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: kit, path: kit }
+      - run: |
+          mkdir -p work
+          for m in base tiny; do curl -fsSL --retry 5 -o $m.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m-q5_1.bin"; done
+          for m in small base tiny small; do
+            echo "MODEL $m"
+            if [ $m = small ]; then unset KOTOBAR_SWEEP_MODEL; else export KOTOBAR_SWEEP_MODEL=$m.bin; fi
+            MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --cost kit/one.txt 2>/dev/null || cat work/failed.txt
+          done
   report:
     needs: sweep
     if: always()

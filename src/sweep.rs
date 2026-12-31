@@ -150,10 +150,11 @@ pub fn run(dir: &Path) -> Result<()> {
         let (name, keys) = config.split_once(':').unwrap_or((config, ""));
         let mut source = Source::default();
         let mut drafts = false;
-        model.window = None;
+        (model.window, model.spare) = (None, 84);
         for (k, v) in keys.split(',').filter_map(|kv| kv.split_once('=')) {
             let n: i32 = v.parse()?;
             match k {
+                "spare" => model.spare = n as usize,
                 "window" => model.window = Some(n),
                 "limit" => source.limit = n as usize,
                 "resample" => source.resample = n,
@@ -287,6 +288,27 @@ pub fn profile(dir: &Path) -> Result<()> {
             cap.render(&reader, l, "This is an example of a translation.", 624, 23.);
         }
         report("draw caption", lines.len(), t.elapsed());
+    }
+    Ok(())
+}
+
+/// Cost of one model at several windows, on one machine and the same clips.
+/// `kotobar --cost <list>`, with KOTOBAR_SWEEP_MODEL choosing the model.
+pub fn cost(dir: &Path) -> Result<()> {
+    let list = std::fs::read_to_string(std::env::args().nth(2).context("Missing list")?)?;
+    let files: Vec<&str> = list.lines().filter(|l| !l.is_empty()).take(4).collect();
+    let clips: Vec<Clip> = segment(&files, Source::default())?.into_iter().flatten().collect();
+    let mut model = speech::Model::open(dir)?;
+    for window in [256, 384, 512, 256] {
+        model.window = Some(window);
+        let mut times = Vec::new();
+        for (clip, end, _) in clips.iter().filter(|c| c.0.len() < 225 * 320).take(16) {
+            let t = Instant::now();
+            model.decode_pass(clip, speech::draft_budget(clip, *end), None)?;
+            times.push(t.elapsed().as_millis());
+        }
+        times.sort_unstable();
+        println!("COST window {window} median {} ms of {}", times[times.len() / 2], times.len());
     }
     Ok(())
 }

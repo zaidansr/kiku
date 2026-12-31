@@ -1,1 +1,1 @@
-2: longer sentences, harmful decoder changes removed, audio filter check
+3: spare room, window sizes, audio filter, smaller draft models

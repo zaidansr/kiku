@@ -126,6 +126,7 @@ pub struct Model {
     fast: bool,
     /// Fixed encoder window, for `--sweep` only.
     pub(crate) window: Option<i32>,
+    pub(crate) spare: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
@@ -366,11 +367,13 @@ fn is_whisper_1_8_7(version: &str) -> bool {
         .split(|c: char| !c.is_ascii_digit() && c != '.')
         .any(|part| part == "1.8.7")
 }
-/// Encoder window for a clip, in 20 ms frames. Shorter windows than 256 are
-/// faster but misread short lines, so only grow past it for long ones.
-pub(crate) fn audio_window(samples: usize) -> i32 {
-    ((samples.div_ceil(320) + 31).div_ceil(64) * 64).clamp(256, 512) as i32
+/// Encoder window for a clip, in 20 ms frames. Whisper needs spare room after
+/// the last word: without it the error rate nearly doubles. Windows that are
+/// not a multiple of 128 also did badly.
+pub(crate) fn audio_window(samples: usize, spare: usize) -> i32 {
+    ((samples.div_ceil(320) + spare).div_ceil(128) * 128).clamp(256, 640) as i32
 }
+const SPARE: usize = 84;
 /// Enough tokens for fast speech, with a bound on decoder loops.
 fn token_budget(samples: usize) -> i32 {
     (samples / 1200).clamp(60, 110) as i32
@@ -543,6 +546,7 @@ impl Model {
                 backend,
                 fast: warmup_fast,
                 window: None,
+                spare: SPARE,
             })
         }
     }
@@ -553,7 +557,7 @@ impl Model {
         let ctx = if english {
             0
         } else {
-            audio_window(x.len())
+            audio_window(x.len(), SPARE)
         };
         self.tuned(x, english, ctx)
     }
@@ -577,7 +581,7 @@ impl Model {
         limit: i32,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<String>> {
-        let window = self.window.unwrap_or_else(|| audio_window(x.len()));
+        let window = self.window.unwrap_or_else(|| audio_window(x.len(), self.spare));
         self.limited(x, false, window, limit, cancel)
     }
     fn limited(
