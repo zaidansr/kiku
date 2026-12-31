@@ -26,6 +26,17 @@ elif "qwen" in name:
     r = R.from_qwen3_asr(conv_frontend=one("conv_frontend*.onnx"), encoder=one("encoder*.onnx"), decoder=one("decoder*.onnx"),
                          tokenizer=str(pathlib.Path(one("vocab.json", "tokenizer*")).parent), num_threads=T)
 else:
+    if "haas15" in name:
+        # Released sherpa-onnx can't pass the transcription mode yet, so fix it at
+        # 0 (verbatim) inside the graph.
+        import onnx
+
+        path = one("decoder*int8.onnx")
+        g = onnx.load(path)
+        for i in [i for i in g.graph.input if i.name == "mode"]:
+            g.graph.input.remove(i)
+            g.graph.initializer.append(onnx.numpy_helper.from_array(np.zeros(1, dtype=np.int32), "mode"))
+        onnx.save(g, path)
     kind = "nemo_transducer" if "haas" in name else "transducer"
     r = R.from_transducer(encoder=one("encoder*int4.onnx", "encoder*int8.onnx", "encoder*.onnx"), decoder=one("decoder*int8.onnx", "decoder*.onnx"),
                           joiner=one("joiner*int8.onnx", "joiner*.onnx"), tokens=tokens(), num_threads=T, model_type=kind)

@@ -6,85 +6,64 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 defaults:
   run:
     shell: bash
 jobs:
-  kit:
-    runs-on: windows-latest
-    timeout-minutes: 40
+  dena:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - name: Fetch the public Beta 9 runtime, speech sets
+      - name: Convert DeNA's dialogue model
         run: |
           set -euo pipefail
-          mkdir -p dl kit
-          get() { curl -fsSL --retry 5 -o "$1" "$2"; echo "$3  $1" | sha256sum -c; }
-          get dl/app.zip https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBar-Windows-x64-beta.zip 3f041d6d2616ce37906ba0dc4dd87d07b54288123991c5620fa9ee09390bc5e0
-          base=https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp
-          get dl/dev.tar.gz $base/audio/dev.tar.gz 2547f19203e1272aeba99c2235326fea525d6cfb9348bafbea2c3a7929e8e441
-          curl -fsSL --retry 5 -o dl/dev.tsv $base/dev.tsv
-          7z x -y -odl/app dl/app.zip >/dev/null
-          app=$(dirname "$(find dl/app -name whisper.dll | head -1)")
-          cp -r "$app" kit/app
-          cp -r "$(dirname "$app")/translator" kit/translator
-          tar xzf dl/dev.tar.gz -C kit
-          python scripts/sweep/prepare.py dl/dev.tsv kit/dev kit
-          curl -fsSL --retry 5 -o dl/tv.parquet https://huggingface.co/datasets/japanese-asr/ja_asr.reazonspeech_test/resolve/main/data/test-00000-of-00002.parquet
-          pip install -q pyarrow soundfile numpy
-          python scripts/sweep/broadcast.py dl/tv.parquet kit 250
-      - name: Build the sweep tool
-        run: cargo build --release --locked --features sweep && cp target/release/kotobar.exe kit/app/kotobar.exe
-      - name: Cut the phrases
-        run: |
-          mkdir -p work
-          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --clips kit/mixed.txt kit/clips 300 2>/dev/null || { cat work/failed.txt; exit 1; }
-          wc -l kit/clips/index.jsonl
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q "nemo_toolkit[asr]" onnx onnxruntime onnxscript
+          mkdir -p nemo/ja && cd nemo/ja
+          b=https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/master/scripts/nemo
+          curl -fsSL -o ../torch_jit_compat.py $b/torch_jit_compat.py
+          curl -fsSL $b/parakeet-tdt_ctc-0.6b-ja/export-onnx-ctc.py | python -c "
+          import re,sys
+          s=sys.stdin.read()
+          s,n=re.subn(r'from_pretrained\(\s*model_name=[^)]*\)', 'restore_from(\'dena.nemo\', map_location=\'cpu\')', s)
+          assert n==1
+          open('export.py','w').write(s)"
+          curl -fsSL --retry 5 -o dena.nemo https://huggingface.co/dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue/resolve/main/parakeet-tdt_ctc-0.6b-ja-dialogue.nemo
+          python export.py 2>&1 | tail -25
+          mkdir out && mv model.int8.onnx model.int8.weights tokens.txt out/ && ls -la out
       - uses: actions/upload-artifact@v4
-        with: { name: kit, path: kit, retention-days: 3, compression-level: 1 }
-  whisper:
-    needs: kit
-    runs-on: windows-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: kit, path: kit }
-      - run: |
-          mkdir -p work
-          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --sweep kit/mixed.txt 00-whisper-small.jsonl whisper-small-now:limit=300,window=384 >log 2>&1 || { tail log; cat work/failed.txt; exit 1; }
-      - uses: actions/upload-artifact@v4
-        with: { name: result-whisper, path: 00-whisper-small.jsonl }
+        with: { name: dena, path: nemo/ja/out, retention-days: 3 }
   model:
-    needs: kit
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: parakeet-ja, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8.tar.bz2" }
           - { name: haas15-int8, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int8.tar.bz2" }
           - { name: haas15-int4, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int4.tar.bz2" }
-          - { name: tinyasr, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-tiny-asr-zapformer-ja-int8.tar.bz2" }
-          - { name: sensevoice, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2" }
-          - { name: moonshine-base, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27.tar.bz2" }
-          - { name: qwen3-0.6b, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2" }
-          - { name: reazon-k2, url: "reazon" }
+          - { name: haas10-int8, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.0-int8.tar.bz2" }
+          - { name: parakeet-dena, url: dena }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: kit, path: kit }
+        with: { name: kit, path: kit, run-id: 52979674626, github-token: "${{ github.token }}" }
       - name: Transcribe the same phrases
         env:
           NAME: ${{ matrix.name }}
           URL: ${{ matrix.url }}
           PYTHONIOENCODING: utf8
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          pip install -q sherpa-onnx numpy
+          pip install -q sherpa-onnx numpy onnx
           mkdir -p model work
-          if [ "$URL" = reazon ]; then
+          if [ "$URL" = dena ]; then
+            for i in $(seq 90); do gh run download ${{ github.run_id }} -R ${{ github.repository }} -n dena -D model 2>/dev/null && break; sleep 20; done
+          elif [ "$URL" = reazon ]; then
             b=https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main
             for f in encoder-epoch-99-avg-1.int8.onnx decoder-epoch-99-avg-1.int8.onnx joiner-epoch-99-avg-1.int8.onnx tokens.txt; do curl -fsSL --retry 5 -o model/$f $b/$f; done
           else
@@ -105,13 +84,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "result-${{ matrix.name }}", path: "${{ matrix.name }}.jsonl" }
   report:
-    needs: [whisper, model]
+    needs: model
     if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: kit, path: kit }
+        with: { name: kit, path: kit, run-id: 52979674626, github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { pattern: result-*, path: results, merge-multiple: true }
       - run: |
