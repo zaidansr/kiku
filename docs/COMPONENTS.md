@@ -3,6 +3,7 @@
 KotoBar beta includes the Windows app and an offline English translator.
 
 - Speech engine and model — whisper.cpp 1.8.7 and OpenAI Whisper small Q5_1. See Whisper-LICENSE. CPU runtime downloaded from https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.7.
+- Speech model, when app/parakeet is present — parakeet-tdt_ctc-0.6b-ja by NVIDIA, tuned by DeNA, converted to 8-bit ONNX. See Parakeet-NOTICE for attribution, changes, and CC BY 4.0 terms.
 - Speech detection — Silero VAD 6.2.0. See Silero-LICENSE.
 - Japanese dictionary — UniDic-lite 1.0.8. See app/AUTHORS, app/BSD, and app/COPYING.
 - English dictionary — modified JMdict subset. See Meanings.md for attribution, changes, source, and CC BY-SA 4.0 terms.

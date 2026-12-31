@@ -7,6 +7,10 @@ mod reading;
 mod cues;
 #[cfg(test)]
 #[allow(dead_code)]
+#[path = "../../src/mel.rs"]
+mod mel;
+#[cfg(test)]
+#[allow(dead_code)]
 #[path = "../../src/predict.rs"]
 mod predict;
 use flate2::read::GzDecoder;

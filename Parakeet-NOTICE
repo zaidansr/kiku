@@ -1,0 +1,12 @@
+Speech model: parakeet-tdt_ctc-0.6b-ja-dialogue
+
+Created by DeNA Co., Ltd., based on parakeet-tdt_ctc-0.6b-ja by NVIDIA.
+https://huggingface.co/dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue
+https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja
+
+Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+https://creativecommons.org/licenses/by/4.0/
+
+Changes for KotoBar: exported the CTC part only to ONNX and reduced the weights
+to 8 bits. The model is provided as is, without warranties. NVIDIA and DeNA do
+not endorse KotoBar.

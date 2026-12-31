@@ -12,6 +12,8 @@ windows = {version="0.58",features=["Win32_Media_Audio","Win32_Media_Multimedia"
 windows-sys = {version="0.59",features=["Win32_Foundation","Win32_Globalization","Win32_Graphics_Gdi","Win32_Graphics_GdiPlus","Win32_UI_WindowsAndMessaging","Win32_UI_HiDpi","Win32_UI_Controls_Dialogs","Win32_System_LibraryLoader","Win32_System_DataExchange","Win32_System_Memory","Win32_UI_Input_KeyboardAndMouse"]}
 ed25519-dalek = "2"
 base64 = "0.22"
+ort = {version="=2.0.0-rc.9",default-features=false,features=["load-dynamic"]}
+ort-sys = {version="=2.0.0-rc.9",default-features=false}
 
 [features]
 # Developer-only accuracy and latency sweeps. Never enable for a release.

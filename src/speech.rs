@@ -118,6 +118,8 @@ pub(crate) fn silence_logs() {
     unsafe { whisper_log_set(Some(discard_log), std::ptr::null_mut()) }
 }
 pub struct Model {
+    /// Used first when installed. Whisper loads only if this is missing or fails.
+    parakeet: Option<crate::parakeet::Parakeet>,
     ctx: Option<Ptr>,
     pub threads: i32,
     scratch: Vec<f32>,
@@ -514,6 +516,31 @@ impl Model {
                 cpu_only_env.as_deref(),
             );
             let warmup_input = [0f32; 17760];
+            // Set KOTOBAR_WHISPER=1 to keep using Whisper.
+            let wanted = std::env::var_os("KOTOBAR_WHISPER").is_none() && !testing;
+            // Eight threads save only 8 ms a preview over two, so leave the rest free.
+            let parakeet_threads = if threads_env.is_some() { config.threads as usize } else { config.threads.min(2) as usize };
+            let parakeet = wanted
+                .then(|| crate::parakeet::Parakeet::open(dir, parakeet_threads))
+                .flatten()
+                .and_then(|opened| {
+                    let model = opened.ok()?;
+                    let started = std::time::Instant::now();
+                    model.decode(&warmup_input).ok()?;
+                    Some((model, started.elapsed()))
+                });
+            if let Some((parakeet, warmup)) = parakeet {
+                return Ok(Self {
+                    parakeet: Some(parakeet),
+                    ctx: None,
+                    threads: config.threads,
+                    scratch: Vec::new(),
+                    path,
+                    backend: Backend::Cpu,
+                    fast: warmup <= std::time::Duration::from_millis(150),
+                    window: None,
+                });
+            }
             let mut warmup_fast = false;
             let (ctx, backend) = open_backend(
                 config.cpu_only || !(cfg!(feature = "sweep") || crate::pro::active()),
@@ -541,6 +568,7 @@ impl Model {
             )
             .with_context(|| format!("Could not open the speech model in {}", dir.display()))?;
             Ok(Self {
+                parakeet: None,
                 ctx: Some(ctx),
                 threads: config.threads,
                 scratch: Vec::new(),
@@ -582,6 +610,16 @@ impl Model {
         limit: i32,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<String>> {
+        if is_cancelled(cancel) {
+            return Ok(None);
+        }
+        if let Some(model) = &self.parakeet {
+            match model.decode(x) {
+                Ok(_) if is_cancelled(cancel) => return Ok(None),
+                Ok(text) => return Ok(Some(clean_transcript(&text))),
+                Err(_) => self.parakeet = None,
+            }
+        }
         let window = self.window.unwrap_or_else(|| audio_window(x.len()));
         self.limited(x, false, window, limit, cancel)
     }

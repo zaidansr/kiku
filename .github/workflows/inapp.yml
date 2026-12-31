@@ -1,0 +1,49 @@
+name: New speech model inside KotoBar
+on:
+  push:
+    branches: [cloud-sweep]
+    paths: [scripts/sweep/inapp.txt]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 00-whisper-fixed, keys: "limit=300", whisper: 1 }
+          - { name: parakeet-6s, keys: "limit=300", whisper: "" }
+          - { name: parakeet-8s, keys: "limit=400", whisper: "" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: kit, path: kit, run-id: 52979674626, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: dena, path: kit/app/parakeet, run-id: 52982497957, github-token: "${{ github.token }}" }
+      - run: |
+          cargo build --release --locked --features sweep && cp target/release/kotobar.exe kit/app/
+          mkdir -p work
+          if [ -n "${{ matrix.whisper }}" ]; then export KOTOBAR_WHISPER=1; fi
+          MSYS2_ARG_CONV_EXCL='*' kit/app/kotobar.exe --sweep kit/mixed.txt ${{ matrix.name }}.jsonl "${{ matrix.name }}:${{ matrix.keys }}" >log 2>&1 || { tail log; cat work/failed.txt; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: "result-${{ matrix.name }}", path: "${{ matrix.name }}.jsonl" }
+  report:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: report, path: refs, run-id: 52982497957, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: result-*, path: results, merge-multiple: true }
+      - run: |
+          pip install -q fugashi unidic-lite
+          python3 scripts/sweep/compare.py refs/kit/refs.json results/*.jsonl

@@ -124,7 +124,7 @@ Pass `-CpuRuntime <whisper-cpu-Release>` and `-VisualCppRedist <VS-MSVC-x64-redi
 
 Locally packaged **Start KotoBar.cmd** checks for 64-bit x64 Windows and required core files before launching, allows normal startup in degraded mode if optional speech, VAD, or translation files are missing (so Japanese reading/study or Japanese captions can still run when possible), and supports `Start KotoBar.cmd --check` for strict full-package verification without launching the app. Run `scripts\validate-windows-package.ps1 -Path <bundle-folder>` at any time to strictly check required assets, notices, CPU/GPU DLL imports, and launcher preflight.
 
-Optional speech runtime overrides: set `KOTOBAR_WHISPER_THREADS` (positive integer, bounded to host logical processors up to 16; independent of the translator's `KOTOBAR_THREADS`) to override Whisper's default thread count, or `KOTOBAR_WHISPER_CPU=1` to force CPU initialization directly without probing a GPU backend.
+Optional speech runtime overrides: set `KOTOBAR_WHISPER_THREADS` (positive integer, bounded to host logical processors up to 16; independent of the translator's `KOTOBAR_THREADS`) to override Whisper's default thread count, or `KOTOBAR_WHISPER_CPU=1` to force CPU initialization directly without probing a GPU backend. When `app\parakeet` is installed the app uses that Japanese speech model on the processor and keeps Whisper as a fallback; set `KOTOBAR_WHISPER=1` to use Whisper instead.
 
 ## Netflix option
 

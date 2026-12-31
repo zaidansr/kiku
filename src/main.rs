@@ -6,8 +6,10 @@ mod cues;
 #[path = "../browser/src/dialogue.rs"]
 mod dialogue;
 mod live;
+mod mel;
 mod menu;
 mod paint;
+mod parakeet;
 mod predict;
 mod pro;
 mod reading;

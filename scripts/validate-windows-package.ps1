@@ -343,6 +343,12 @@ if (-not $AllowGpu -and $cudaDllFilesInApp.Count -gt 0) {
     & $addError "CPU package contains unexpected CUDA DLL(s) in app\: $names. Remove them or validate with -AllowGpu."
 }
 
+if (Test-Path -LiteralPath (Join-Path $root 'app\parakeet')) {
+    foreach ($name in @('app\parakeet\model.int8.onnx', 'app\parakeet\model.int8.weights', 'app\parakeet\tokens.txt', 'licenses\Parakeet-NOTICE')) {
+        Test-RequiredFile $name | Out-Null
+    }
+}
+
 # 6. Bundle hygiene: disallow stray executables, caches, debug symbols, or user data
 $allFiles = @(Get-ChildItem -LiteralPath $root -File -Recurse)
 $allDirs = @(Get-ChildItem -LiteralPath $root -Directory -Recurse)

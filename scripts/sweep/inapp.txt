@@ -1,0 +1,1 @@
+1: Parakeet inside the app, 6 and 8 second lines, against Whisper with its fixed window

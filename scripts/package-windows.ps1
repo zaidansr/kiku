@@ -439,6 +439,20 @@ foreach ($name in @('sys.dic', 'matrix.bin', 'ggml-small-q5_1.bin', 'silero.bin'
     }
 }
 
+# Optional Parakeet speech model. Without it the app uses Whisper.
+$parakeetMap = @{}
+$parakeetSource = Join-Path $PreparedAppFull 'app\parakeet'
+if (Test-Path -LiteralPath $parakeetSource -PathType Container) {
+    foreach ($name in @('model.int8.onnx', 'model.int8.weights', 'tokens.txt')) {
+        $p = Resolve-FirstExistingFile @((Join-Path $parakeetSource $name))
+        if (-not $p -or (Get-Item -LiteralPath $p).Length -le 0) {
+            $preflightErrors.Add("Missing or empty Parakeet file: $parakeetSource\$name")
+        } else {
+            $parakeetMap[$name] = $p
+        }
+    }
+}
+
 foreach ($notice in @('AUTHORS', 'BSD', 'COPYING')) {
     $p = Resolve-FirstExistingFile @(
         (Join-Path $PreparedAppFull "app\$notice"),
@@ -478,7 +492,9 @@ foreach ($name in $ModelFiles) {
 
 # Resolve top-level licenses
 $licenseMap = @{}
-foreach ($name in @('Meanings.md', 'Silero-LICENSE', 'Whisper-LICENSE')) {
+$noticeNames = @('Meanings.md', 'Silero-LICENSE', 'Whisper-LICENSE')
+if ($parakeetMap.Count -gt 0) { $noticeNames += 'Parakeet-NOTICE' }
+foreach ($name in $noticeNames) {
     $p = Resolve-FirstExistingFile @(
         (Join-Path $PreparedAppFull $name),
         (Join-Path $PreparedAppFull "licenses\$name"),
@@ -599,6 +615,13 @@ foreach ($dir in @($destApp, $destTranslator, $destModel, $destLicenses)) {
 [System.IO.File]::Copy($resolvedAppExe, (Join-Path $destApp 'kotobar.exe'), $false)
 foreach ($entry in $appAssetMap.GetEnumerator()) {
     [System.IO.File]::Copy($entry.Value, (Join-Path $destApp $entry.Key), $false)
+}
+if ($parakeetMap.Count -gt 0) {
+    $destParakeet = Join-Path $destApp 'parakeet'
+    [System.IO.Directory]::CreateDirectory($destParakeet) | Out-Null
+    foreach ($entry in $parakeetMap.GetEnumerator()) {
+        [System.IO.File]::Copy($entry.Value, (Join-Path $destParakeet $entry.Key), $false)
+    }
 }
 foreach ($dllPath in $speechDllPaths) {
     $dllName = Split-Path -Leaf $dllPath
