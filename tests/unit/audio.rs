@@ -2,7 +2,7 @@ use super::*;
 #[test]
 fn long_phrase_breaks_at_a_dip_and_retains_the_last_word() {
     let mut p = Phrases::default();
-    for _ in 0..180 {
+    for _ in 0..240 {
         assert!(!matches!(p.feed(&[0.1; 320]), Some((_, true))));
     }
     for _ in 0..5 {
@@ -10,14 +10,14 @@ fn long_phrase_breaks_at_a_dip_and_retains_the_last_word() {
     }
     let (samples, end) = p.feed(&[0.01; 320]).unwrap();
     assert!(end);
-    assert_eq!(samples.len(), 186 * 320);
+    assert_eq!(samples.len(), 246 * 320);
     assert_eq!(samples.last(), Some(&0.01));
-    for n in 1..=225 {
+    for n in 1..=300 {
         let event = p.feed(&[0.1; 320]);
-        if (210..225).contains(&n) {
+        if (285..300).contains(&n) {
             assert!(event.is_none());
         }
-        if n == 225 {
+        if n == 300 {
             assert!(matches!(event, Some((_, true))));
         }
     }

@@ -5,13 +5,10 @@ use std::collections::VecDeque;
 
 const MAX_HISTORY: usize = 256;
 
-/// High-frequency spoken Japanese prefixes whose endings are strongly predictable
-/// before the speaker finishes the final syllables.
+/// Set phrases whose ending is right at least 90% of the time in subtitle
+/// dialogue. Check changes with scripts/sweep/predict_check.py.
 const COMMON_PREFIXES: &[(&str, &str)] = &[
     ("おはようござ", "おはようございます"),
-    ("ありがとうござ", "ありがとうございます"),
-    ("よろしくお願", "よろしくお願いします"),
-    ("よろしくお願い", "よろしくお願いします"),
     ("申し訳ありま", "申し訳ありません"),
     ("申し訳ござい", "申し訳ございません"),
     ("ちょっと待っ", "ちょっと待って"),
@@ -21,7 +18,6 @@ const COMMON_PREFIXES: &[(&str, &str)] = &[
     ("いってきま", "いってきます"),
     ("行ってらっ", "行ってらっしゃい"),
     ("いってらっ", "いってらっしゃい"),
-    ("いただきま", "いただきます"),
     ("おやすみな", "おやすみなさい"),
     ("ごめんなさ", "ごめんなさい"),
     ("すみませ", "すみません"),
@@ -31,14 +27,38 @@ const COMMON_PREFIXES: &[(&str, &str)] = &[
     ("わかりまし", "わかりました"),
     ("分かりませ", "分かりません"),
     ("わかりませ", "わかりません"),
-    ("お疲れ様で", "お疲れ様です"),
-    ("失礼しま", "失礼します"),
     ("初めまし", "初めまして"),
-    ("お久しぶ", "お久しぶりです"),
-    ("お待たせし", "お待たせしました"),
-    ("お邪魔しま", "お邪魔します"),
-    ("気をつけ", "気をつけて"),
     ("しょうがな", "しょうがない"),
+    ("ありがとうございまし", "ありがとうございました"),
+    ("ごめんな", "ごめんなさい"),
+    ("すみま", "すみません"),
+    ("すいま", "すいません"),
+    ("分からな", "分からない"),
+    ("わからな", "わからない"),
+    ("なんてこっ", "なんてこった"),
+    ("何てこっ", "何てこった"),
+    ("どういうこ", "どういうこと"),
+    ("どういう意", "どういう意味"),
+    ("おめで", "おめでとう"),
+    ("こんに", "こんにちは"),
+    ("どういた", "どういたしまして"),
+    ("申し訳あ", "申し訳ありません"),
+    ("さような", "さようなら"),
+    ("どうしよ", "どうしよう"),
+    ("何でもな", "何でもない"),
+    ("心配しない", "心配しないで"),
+    ("そのとお", "そのとおり"),
+    ("その通", "その通り"),
+    ("行かなき", "行かなきゃ"),
+    ("どうもあり", "どうもありがとう"),
+    ("ありえな", "ありえない"),
+    ("あり得な", "あり得ない"),
+    ("かしこまり", "かしこまりました"),
+    ("とんでもな", "とんでもない"),
+    ("了解しま", "了解しました"),
+    ("どうすればい", "どうすればいい"),
+    ("調子はど", "調子はどう"),
+    ("やめなさ", "やめなさい"),
 ];
 
 #[derive(Default)]
@@ -52,8 +72,7 @@ impl Predictor {
         self.history.clear();
     }
 
-    /// Record a confirmed Japanese line for both rolling Whisper context
-    /// and recurring episode/character phrase prediction.
+    /// Remember a confirmed line, so it can be predicted when it recurs.
     pub fn observe(&mut self, line: &str) {
         let clean = line.trim();
         if clean.chars().count() < 3 {
@@ -64,13 +83,6 @@ impl Predictor {
         }
         self.history.push_front(clean.to_owned());
         self.history.truncate(MAX_HISTORY);
-    }
-
-    /// Build a compact rolling context string (most recent confirmed line)
-    /// to prime Whisper's decoder for homophones and character names.
-    #[allow(dead_code)]
-    pub fn whisper_context(&self) -> Option<&str> {
-        self.history.front().map(String::as_str)
     }
 
     /// Given a partial draft, predict the full line. The guess is shown to the
@@ -123,8 +135,8 @@ mod tests {
             Some("ちょっと待って")
         );
         assert_eq!(
-            p.predict_completion("ありがとうござい").as_deref(),
-            Some("ありがとうございます")
+            p.predict_completion("申し訳あ").as_deref(),
+            Some("申し訳ありません")
         );
         // Already complete -> no redundant prediction.
         assert_eq!(p.predict_completion("おはようございます"), None);
@@ -147,7 +159,6 @@ mod tests {
     fn learns_and_predicts_recurring_episode_lines() {
         let mut p = Predictor::default();
         p.observe("毒殺騒ぎの黒幕は誰だ？");
-        assert_eq!(p.whisper_context(), Some("毒殺騒ぎの黒幕は誰だ？"));
         assert_eq!(
             p.predict_completion("毒殺騒ぎの").as_deref(),
             Some("毒殺騒ぎの黒幕は誰だ？")

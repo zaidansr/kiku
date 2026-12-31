@@ -296,7 +296,7 @@ fn unsupported_format_falls_back_to_pcm() {
 /// Applies an 80 Hz high-pass filter (removes DC/BGM rumble) and, when
 /// downsampling from >16 kHz, a 2nd-order Butterworth anti-aliasing low-pass
 /// filter at 7.2 kHz so high-frequency music/SFX never alias into speech formants.
-struct Resampler {
+pub(crate) struct Resampler {
     rate: u32,
     hp_alpha: f32,
     hp_prev_x: f32,
@@ -315,7 +315,7 @@ struct Resampler {
     pos: f64,
 }
 impl Resampler {
-    fn new(rate: u32) -> Self {
+    pub(crate) fn new(rate: u32) -> Self {
         let fs = rate.max(16000) as f64;
         // 80 Hz 1st-order high-pass filter.
         let rc = 1.0 / (2.0 * std::f64::consts::PI * 80.0);
@@ -373,7 +373,7 @@ impl Resampler {
         y
     }
     #[inline]
-    fn push(&mut self, mono: f32, mut emit_sample: impl FnMut(f32)) {
+    pub(crate) fn push(&mut self, mono: f32, mut emit_sample: impl FnMut(f32)) {
         let curr = self.filter(mono);
         if self.rate == 16000 {
             emit_sample(curr);
@@ -513,14 +513,13 @@ pub struct Phrases {
     onset: usize,
     /// Longest utterance in 20 ms blocks; 0 means the default.
     pub(crate) limit: usize,
-    pub(crate) patience: usize,
 }
-const LIMIT: usize = 225;
+const LIMIT: usize = 300;
 impl Phrases {
     pub fn listening() -> Self {
         Self {
             voice: crate::voice::Voice::open(),
-            buf: Vec::with_capacity(225 * 320),
+            buf: Vec::with_capacity(LIMIT * 320),
             ..Self::default()
         }
     }
@@ -595,7 +594,6 @@ impl Phrases {
         } else {
             6
         };
-        let pause = pause + self.patience;
         let limit = if self.limit == 0 { LIMIT } else { self.limit };
         // Prefer a sustained level dip near the end of the model window
         // over cutting across a loud syllable at the hard deadline.
@@ -610,7 +608,6 @@ impl Phrases {
             self.voice = old.voice;
             self.background = old.background;
             self.limit = old.limit;
-            self.patience = old.patience;
             self.buf = Vec::with_capacity(limit * 320);
             // Match the tentative input exactly when speech did not resume.
             if old.quiet >= pause {

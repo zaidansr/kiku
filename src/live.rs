@@ -67,7 +67,7 @@ struct Job {
 
 // A trailing draft can be replaced. It must never take a confirmed
 // utterance's slot, even on a slow CPU. Limit queued confirmations to
-// about 3.5 MB of 4.5-second audio and report sustained overload.
+// about 6 MB of 8-second audio and report sustained overload.
 const MAX_FINALS: usize = 12;
 #[derive(Default)]
 struct Pending {
@@ -978,16 +978,7 @@ impl Live {
                 reader,
                 subtitles,
                 |samples, limit, cancel| {
-                    let is_final = cancel.is_none();
-                    let res = m.decode_pass(samples, limit, is_final, cancel);
-                    if is_final {
-                        if let Ok(Some(ref text)) = res {
-                            if !text.is_empty() {
-                                m.set_context(text);
-                            }
-                        }
-                    }
-                    res
+                    m.decode_pass(samples, limit, cancel)
                 },
             );
         });
@@ -1117,8 +1108,12 @@ impl Live {
         let mut tracker = self.tracker(id, epoch);
         let tx = self.send.clone();
         let subtitles = self.subtitles.clone();
+        // Whole sentences read far better than halves. Hardware that keeps up
+        // easily can afford to hear a little more before confirming a line.
+        let limit = if self.fast_decode.load(Acquire) { 400 } else { 300 };
         thread::spawn(move || {
             let mut phrases = audio::Phrases::listening();
+            phrases.limit = limit;
             let mut tick = Instant::now();
             let mut last_due: Option<Instant> = None;
             let mut silent = 0usize;

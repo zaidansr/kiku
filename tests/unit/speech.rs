@@ -678,34 +678,29 @@ fn abort_callback_tracks_generation_mismatch() {
 }
 
 #[test]
-fn optimal_audio_ctx_scales_with_duration_and_stays_bounded() {
-    // 0.32s draft (16 frames) -> 96 (vs old fixed 256: ~2.7x less FFN, ~7x less attention)
-    assert_eq!(optimal_audio_ctx(16 * 320, false), 96);
-    // 1.0s draft (50 frames) -> 96
-    assert_eq!(optimal_audio_ctx(50 * 320, false), 96);
-    // 1.0s final -> floor 128
-    assert_eq!(optimal_audio_ctx(50 * 320, true), 128);
-    // 2.5s final (125 frames) -> 192
-    assert_eq!(optimal_audio_ctx(125 * 320, true), 192);
-    // 4.5s final (225 frames) -> capped at 256
-    assert_eq!(optimal_audio_ctx(225 * 320, true), 256);
+fn audio_window_covers_the_clip_and_never_shrinks_for_short_lines() {
+    for blocks in [15, 50, 225] {
+        assert_eq!(audio_window(blocks * 320), 256);
+    }
+    assert_eq!(audio_window(300 * 320), 384);
+    assert_eq!(audio_window(400 * 320), 448);
+    for blocks in 1..=480 {
+        assert!(audio_window(blocks * 320) as usize >= blocks);
+    }
+    assert_eq!(token_budget(225 * 320), 60);
+    assert_eq!(token_budget(400 * 320), 106);
 }
 
 #[test]
-fn transcript_sanitizer_strips_replacement_chars_prompt_echo_and_hallucinations() {
+fn transcript_sanitizer_strips_replacement_chars_and_sign_offs() {
     assert_eq!(
         clean_transcript("暗闇の中にピラミッドが見え\u{FFFD}"),
         "暗闇の中にピラミッドが見え"
     );
-    assert_eq!(
-        strip_prompt_echo("今日はいい天気ですね。明日も晴れるよ", "今日はいい天気ですね。"),
-        "明日も晴れるよ"
-    );
-    assert_eq!(
-        strip_prompt_echo("全然違う話です", "今日はいい天気ですね。"),
-        "全然違う話です"
-    );
     assert!(is_hallucination("ご視聴ありがとうございました。", 0.30, 16000));
-    assert!(is_hallucination("JR東日本E231系電車", 0.10, 8000));
+    // Real short lines survive, even when clipped or quiet.
+    for line in ["おやすみなさい", "お疲れ様です", "笑い事じゃない", "音楽が好き", "え？"] {
+        assert!(!is_hallucination(line, 0.60, 8000), "{line}");
+    }
     assert!(!is_hallucination("今日はいい天気ですね。", 0.10, 32000));
 }

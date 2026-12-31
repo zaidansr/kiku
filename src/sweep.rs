@@ -42,9 +42,66 @@ fn load(path: &str) -> Result<Vec<f32>> {
 }
 
 type Clip = (Vec<f32>, bool, usize);
-// Phrase detection doesn't depend on decoder settings, so run it once per
-// detector setting. A few threads keep the PC usable meanwhile.
-fn segment(files: &[&str], limit: usize, patience: usize) -> Result<Vec<Vec<Clip>>> {
+
+/// How to turn a recording into phrases. Decoder settings don't affect this.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Source {
+    limit: usize,
+    /// Replay through 48 kHz: 0 no, 1 box average (Beta 9), 2 current filter.
+    resample: i32,
+    /// Speech-to-hiss ratio in dB, for hiss between 9 and 15 kHz. That is above
+    /// what 16 kHz audio can hold, so only a poor filter lets it through.
+    hiss: Option<i32>,
+}
+
+fn replay(x: Vec<f32>, source: Source) -> Vec<f32> {
+    if source.resample == 0 {
+        return x;
+    }
+    use std::f32::consts::PI;
+    let level = (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt();
+    let gain = source.hiss.map_or(0., |db| level * 10f32.powf(-db as f32 / 20.));
+    // Windowed sinc, 16 to 48 kHz.
+    let taps: Vec<f32> = (-48..=48)
+        .map(|n| {
+            let t = n as f32 / 3.;
+            let sinc = if n == 0 { 1. } else { (PI * t).sin() / (PI * t) };
+            sinc * (0.5 + 0.5 * (PI * n as f32 / 49.).cos())
+        })
+        .collect();
+    let (mut seed, mut smooth) = (0x2545_f491u32, [0f32; 2]);
+    let wide = (0..x.len() * 3).map(|i| {
+        let mut v = 0.;
+        for (k, tap) in taps.iter().enumerate() {
+            let at = i as isize + 48 - k as isize;
+            if at >= 0 && at % 3 == 0 {
+                v += x.get(at as usize / 3).copied().unwrap_or(0.) * tap;
+            }
+        }
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let white = seed as f32 / u32::MAX as f32 - 0.5;
+        // Low-pass at about 3 kHz, then shift up to 12 kHz.
+        smooth[0] += 0.33 * (white - smooth[0]);
+        smooth[1] += 0.33 * (smooth[0] - smooth[1]);
+        v + smooth[1] * 2. * (PI * i as f32 / 2.).cos() * gain * 8.
+    });
+    let mut out = Vec::with_capacity(x.len());
+    if source.resample == 1 {
+        let wide: Vec<f32> = wide.collect();
+        out.extend(wide.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) / 3.));
+    } else {
+        let mut filter = audio::Resampler::new(48000);
+        for v in wide {
+            filter.push(v, |s| out.push(s));
+        }
+    }
+    out
+}
+
+// A few threads keep the PC usable meanwhile.
+fn segment(files: &[&str], source: Source) -> Result<Vec<Vec<Clip>>> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::Mutex::new(vec![Vec::new(); files.len()]);
     std::thread::scope(|scope| -> Result<()> {
@@ -56,10 +113,9 @@ fn segment(files: &[&str], limit: usize, patience: usize) -> Result<Vec<Vec<Clip
                         let Some(path) = files.get(i) else {
                             return Ok(());
                         };
-                        let samples = load(path)?;
+                        let samples = replay(load(path)?, source);
                         let mut phrases = audio::Phrases::listening();
-                        phrases.limit = limit;
-                        phrases.patience = patience;
+                        phrases.limit = source.limit;
                         let mut clips = Vec::new();
                         for (b, block) in samples
                             .chunks_exact(320)
@@ -86,58 +142,35 @@ fn segment(files: &[&str], limit: usize, patience: usize) -> Result<Vec<Vec<Clip
 pub fn run(dir: &Path) -> Result<()> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     let list = std::fs::read_to_string(&args[0])?;
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&args[1])?);
     let files: Vec<&str> = list.lines().filter(|l| !l.is_empty()).collect();
-    let mut cached: Option<((usize, usize), Vec<Vec<Clip>>)> = None;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&args[1])?);
+    let mut cached: Option<(Source, Vec<Vec<Clip>>)> = None;
     let mut model = speech::Model::open(dir)?;
     for config in &args[2..] {
         let (name, keys) = config.split_once(':').unwrap_or((config, ""));
-        let mut tuning = speech::Tuning::default();
-        let (mut limit, mut patience, mut drafts, mut whole) = (0, 0, false, false);
+        let mut source = Source::default();
+        let mut drafts = false;
+        model.window = None;
         for (k, v) in keys.split(',').filter_map(|kv| kv.split_once('=')) {
             let n: i32 = v.parse()?;
             match k {
-                "ctx" => tuning.ctx = (n >= 0).then_some(n),
-                "prompt" => tuning.prompt = n != 0,
-                "beam" => tuning.beam = n,
-                "fallback" => tuning.fallback = n != 0,
-                "filter" => tuning.filter = n != 0,
-                "limit" => limit = n as usize,
-                "patience" => patience = n as usize,
+                "window" => model.window = Some(n),
+                "limit" => source.limit = n as usize,
+                "resample" => source.resample = n,
+                "hiss" => source.hiss = Some(n),
                 "drafts" => drafts = n != 0,
-                // Decode the file in one pass, ignoring phrase detection.
-                "whole" => whole = n != 0,
                 _ => anyhow::bail!("Unknown sweep key {k}"),
             }
         }
-        model.tuning = tuning;
-        if !whole && cached.as_ref().is_none_or(|(key, _)| *key != (limit, patience)) {
-            cached = Some(((limit, patience), segment(&files, limit, patience)?));
+        if cached.as_ref().is_none_or(|(key, _)| *key != source) {
+            cached = Some((source, segment(&files, source)?));
         }
-        for (i, path) in files.iter().enumerate() {
-            model.clear_context();
-            let decoded;
-            let clips: &[Clip] = if whole {
-                decoded = vec![(load(path)?, true, 0)];
-                &decoded
-            } else {
-                &cached.as_ref().unwrap().1[i]
-            };
+        for (path, clips) in files.iter().zip(&cached.as_ref().unwrap().1) {
             for (clip, end, at) in clips.iter().filter(|c| c.1 || drafts) {
-                let (end, at) = (*end, *at);
-                let budget = if end || speech::is_tentative(clip) {
-                    60
-                } else {
-                    (8 + clip.len() / 1600).min(60) as i32
-                };
+                let budget = speech::draft_budget(clip, *end);
                 let t = Instant::now();
-                let text = model
-                    .decode_pass(clip, budget, end, None)?
-                    .unwrap_or_default();
+                let text = model.decode_pass(clip, budget, None)?.unwrap_or_default();
                 let us = t.elapsed().as_micros() as u64;
-                if end && !text.is_empty() {
-                    model.set_context(&text);
-                }
                 let row = serde_json::json!({
                     "config": name, "file": path, "end": end, "at": at,
                     "audio_ms": clip.len() / 16, "us": us, "text": text,

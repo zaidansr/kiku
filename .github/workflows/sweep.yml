@@ -7,9 +7,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: sweep-${{ github.ref }}
-  cancel-in-progress: true
 defaults:
   run:
     shell: bash
@@ -62,26 +59,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "00-before", keys: "ctx=256,prompt=0,beam=1,fallback=0,filter=0,drafts=1", model: small, list: all }
-          - { name: "01-neon", keys: "ctx=-1,prompt=1,beam=2,fallback=1,filter=1,drafts=1", model: small, list: all }
-          - { name: "02-short-window", keys: "ctx=-1,prompt=0,beam=1,fallback=0,filter=0,drafts=1", model: small, list: all }
-          - { name: "03-prompt", keys: "ctx=256,prompt=1,beam=1,fallback=0,filter=0", model: small, list: all }
-          - { name: "04-fallback", keys: "ctx=256,prompt=0,beam=1,fallback=1,filter=0", model: small, list: all }
-          - { name: "05-filter", keys: "ctx=256,prompt=0,beam=1,fallback=0,filter=1", model: small, list: all }
-          - { name: "06-beam2", keys: "ctx=256,prompt=0,beam=2,fallback=0,filter=0", model: small, list: all }
-          - { name: "07-beam5", keys: "ctx=256,prompt=0,beam=5,fallback=0,filter=0", model: small, list: all }
-          - { name: "08-ctx384", keys: "ctx=384,prompt=0,beam=1,fallback=0,filter=0", model: small, list: all }
-          - { name: "09-ctx512", keys: "ctx=512,prompt=0,beam=1,fallback=0,filter=0", model: small, list: all }
-          - { name: "10-ctx-full", keys: "ctx=0,prompt=0,beam=1,fallback=0,filter=0", model: small, list: all }
-          - { name: "11-limit6s", keys: "ctx=384,prompt=0,beam=1,fallback=0,filter=0,limit=300", model: small, list: all }
-          - { name: "12-limit8s", keys: "ctx=512,prompt=0,beam=1,fallback=0,filter=0,limit=400", model: small, list: all }
-          - { name: "13-patience4", keys: "ctx=256,prompt=0,beam=1,fallback=0,filter=0,patience=4", model: small, list: all }
-          - { name: "14-6s-patience4", keys: "ctx=384,prompt=0,beam=1,fallback=0,filter=0,limit=300,patience=4", model: small, list: all }
-          - { name: "15-whole-file", keys: "ctx=0,prompt=0,beam=1,fallback=0,filter=0,whole=1", model: small, list: all }
-          - { name: "20-turbo", keys: "ctx=256,prompt=0,beam=1,fallback=0,filter=0", model: turbo, list: one }
-          - { name: "21-turbo-ctx512", keys: "ctx=512,prompt=0,beam=1,fallback=0,filter=0", model: turbo, list: one }
-          - { name: "22-turbo-6s", keys: "ctx=384,prompt=0,beam=1,fallback=0,filter=0,limit=300", model: turbo, list: one }
-          - { name: "23-turbo-whole", keys: "ctx=0,prompt=0,beam=1,fallback=0,filter=0,whole=1", model: turbo, list: one }
+          - { name: "30-limit4.5s", keys: "limit=225,drafts=1", model: small, list: all }
+          - { name: "31-limit6s", keys: "limit=300,drafts=1", model: small, list: all }
+          - { name: "32-limit8s", keys: "limit=400,drafts=1", model: small, list: all }
+          - { name: "33-limit10s", keys: "limit=500", model: small, list: all }
+          - { name: "34-6s-window320", keys: "limit=300,window=320", model: small, list: all }
+          - { name: "35-hiss-box", keys: "limit=300,resample=1,hiss=5", model: small, list: all }
+          - { name: "36-hiss-filter", keys: "limit=300,resample=2,hiss=5", model: small, list: all }
+          - { name: "37-clean-box", keys: "limit=300,resample=1", model: small, list: all }
+          - { name: "38-clean-filter", keys: "limit=300,resample=2", model: small, list: all }
+          - { name: "39-turbo-8s", keys: "limit=400", model: turbo, list: one }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/download-artifact@v4
