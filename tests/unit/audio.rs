@@ -138,53 +138,19 @@ fn exact_tentative_fires_on_first_quiet_block_for_short_and_long_phrases() {
 }
 
 #[test]
-fn resampler_removes_dc_and_aliases_while_preserving_speech_band() {
-    use std::f32::consts::TAU;
-    // 1. Exact output ratio for 48 kHz and 44.1 kHz (1 second of audio -> ~16000 samples).
+fn resampler_keeps_the_rate_and_the_speech_band() {
     for rate in [16000u32, 44100, 48000] {
         let mut r = Resampler::new(rate);
-        let mut count = 0usize;
-        for _ in 0..rate {
-            r.push(0., |_| count += 1);
-        }
-        assert!(
-            (count as i32 - 16000).abs() <= 2,
-            "rate={rate} produced {count} samples"
-        );
-    }
-
-    // 2. DC offset is attenuated by the 80 Hz high-pass filter.
-    let mut dc = Resampler::new(48000);
-    let mut tail = Vec::new();
-    for i in 0..48000 {
-        dc.push(0.5, |s| {
-            if i > 24000 {
-                tail.push(s);
-            }
-        });
-    }
-    let dc_rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
-    assert!(dc_rms < 0.01, "DC not rejected: rms={dc_rms}");
-
-    // 3. 1 kHz speech tone passes cleanly while 15 kHz out-of-band energy is strongly attenuated.
-    let measure = |freq: f32| -> f32 {
-        let mut r = Resampler::new(48000);
-        let mut out = Vec::new();
-        for i in 0..24000 {
-            let x = (TAU * freq * i as f32 / 48000.).sin();
+        let (mut count, mut energy) = (0usize, 0f32);
+        for i in 0..rate {
+            let x = (std::f32::consts::TAU * 1000. * i as f32 / rate as f32).sin();
             r.push(x, |s| {
-                if i >= 4800 {
-                    out.push(s);
-                }
+                count += 1;
+                energy += s * s;
             });
         }
-        (out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32).sqrt()
-    };
-    let speech_rms = measure(1000.);
-    let alias_rms = measure(15000.);
-    assert!(speech_rms > 0.65, "1 kHz speech attenuated too much: {speech_rms}");
-    assert!(
-        alias_rms < speech_rms * 0.2,
-        "15 kHz anti-aliasing too weak: speech={speech_rms} alias={alias_rms}"
-    );
+        assert!((count as i32 - 16000).abs() <= 2, "rate={rate} produced {count} samples");
+        let rms = (energy / count as f32).sqrt();
+        assert!((0.68..0.72).contains(&rms), "rate={rate} rms={rms}");
+    }
 }

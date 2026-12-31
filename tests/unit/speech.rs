@@ -678,14 +678,11 @@ fn abort_callback_tracks_generation_mismatch() {
 }
 
 #[test]
-fn audio_window_covers_the_clip_and_never_shrinks_for_short_lines() {
-    assert_eq!(audio_window(15 * 320, SPARE), 256);
-    assert_eq!(audio_window(300 * 320, SPARE), 384);
-    assert_eq!(audio_window(400 * 320, SPARE), 512);
+fn audio_window_is_the_same_for_every_caption() {
     for blocks in 1..=400 {
-        let window = audio_window(blocks * 320, SPARE) as usize;
-        assert!(window >= blocks + SPARE && window % 128 == 0);
+        assert_eq!(audio_window(blocks * 320), 512);
     }
+    assert_eq!(audio_window(20 * 16000), 0);
     assert_eq!(token_budget(225 * 320), 60);
     assert_eq!(token_budget(400 * 320), 106);
 }

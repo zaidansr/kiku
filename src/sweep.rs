@@ -47,7 +47,7 @@ type Clip = (Vec<f32>, bool, usize);
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Source {
     limit: usize,
-    /// Replay through 48 kHz: 0 no, 1 box average (Beta 9), 2 current filter.
+    /// Replay through 48 kHz: 0 no, 1 yes.
     resample: i32,
     /// Speech-to-hiss ratio in dB, for hiss between 9 and 15 kHz. That is above
     /// what 16 kHz audio can hold, so only a poor filter lets it through.
@@ -88,14 +88,9 @@ fn replay(x: Vec<f32>, source: Source) -> Vec<f32> {
         v + smooth[1] * 2. * (PI * i as f32 / 2.).cos() * gain * 8.
     });
     let mut out = Vec::with_capacity(x.len());
-    if source.resample == 1 {
-        let wide: Vec<f32> = wide.collect();
-        out.extend(wide.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) / 3.));
-    } else {
-        let mut filter = audio::Resampler::new(48000);
-        for v in wide {
-            filter.push(v, |s| out.push(s));
-        }
+    let mut filter = audio::Resampler::new(48000);
+    for v in wide {
+        filter.push(v, |s| out.push(s));
     }
     out
 }
@@ -150,11 +145,10 @@ pub fn run(dir: &Path) -> Result<()> {
         let (name, keys) = config.split_once(':').unwrap_or((config, ""));
         let mut source = Source::default();
         let mut drafts = false;
-        (model.window, model.spare) = (None, 84);
+        model.window = None;
         for (k, v) in keys.split(',').filter_map(|kv| kv.split_once('=')) {
             let n: i32 = v.parse()?;
             match k {
-                "spare" => model.spare = n as usize,
                 "window" => model.window = Some(n),
                 "limit" => source.limit = n as usize,
                 "resample" => source.resample = n,

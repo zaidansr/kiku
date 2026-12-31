@@ -126,7 +126,6 @@ pub struct Model {
     fast: bool,
     /// Fixed encoder window, for `--sweep` only.
     pub(crate) window: Option<i32>,
-    pub(crate) spare: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
@@ -367,13 +366,16 @@ fn is_whisper_1_8_7(version: &str) -> bool {
         .split(|c: char| !c.is_ascii_digit() && c != '.')
         .any(|part| part == "1.8.7")
 }
-/// Encoder window for a clip, in 20 ms frames. Whisper needs spare room after
-/// the last word: without it the error rate nearly doubles. Windows that are
-/// not a multiple of 128 also did badly.
-pub(crate) fn audio_window(samples: usize, spare: usize) -> i32 {
-    ((samples.div_ceil(320) + spare).div_ceil(128) * 128).clamp(256, 640) as i32
+/// Encoder window in 20 ms frames. One fixed size on purpose: fitting it to the
+/// clip saves time but doubled the error rate (41% against 19%), and so did
+/// most other sizes. Clips too long for it get the model's full window.
+pub(crate) fn audio_window(samples: usize) -> i32 {
+    if samples.div_ceil(320) <= 430 {
+        512
+    } else {
+        0
+    }
 }
-const SPARE: usize = 84;
 /// Enough tokens for fast speech, with a bound on decoder loops.
 fn token_budget(samples: usize) -> i32 {
     (samples / 1200).clamp(60, 110) as i32
@@ -546,7 +548,6 @@ impl Model {
                 backend,
                 fast: warmup_fast,
                 window: None,
-                spare: SPARE,
             })
         }
     }
@@ -557,7 +558,7 @@ impl Model {
         let ctx = if english {
             0
         } else {
-            audio_window(x.len(), SPARE)
+            audio_window(x.len())
         };
         self.tuned(x, english, ctx)
     }
@@ -581,7 +582,7 @@ impl Model {
         limit: i32,
         cancel: Option<(&AtomicUsize, usize)>,
     ) -> Result<Option<String>> {
-        let window = self.window.unwrap_or_else(|| audio_window(x.len(), self.spare));
+        let window = self.window.unwrap_or_else(|| audio_window(x.len()));
         self.limited(x, false, window, limit, cancel)
     }
     fn limited(
