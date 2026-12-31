@@ -57,6 +57,8 @@ fn run() -> anyhow::Result<()> {
         Some("--test") => check::bench(dir),
         #[cfg(feature = "sweep")]
         Some("--sweep") => sweep::run(dir),
+        #[cfg(feature = "sweep")]
+        Some("--profile") => sweep::profile(dir),
         Some("--demo-frames") => check::demo_frames(dir),
         Some("--packet-timing") => audio::packet_timing(),
         Some("--check-formats") => audio::check_formats(),

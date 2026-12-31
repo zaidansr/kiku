@@ -182,3 +182,111 @@ pub fn run(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Time each stage on real recordings, as milliseconds per second of audio.
+/// `kotobar --profile <list>`
+pub fn profile(dir: &Path) -> Result<()> {
+    let list = std::fs::read_to_string(std::env::args().nth(2).context("Missing list")?)?;
+    let audio: Vec<Vec<f32>> = list
+        .lines()
+        .filter(|l| !l.is_empty())
+        .take(24)
+        .map(load)
+        .collect::<Result<_>>()?;
+    let seconds = audio.iter().map(Vec::len).sum::<usize>() as f64 / 16000.;
+    let report = |name: &str, n: usize, t: std::time::Duration| {
+        let ms = t.as_secs_f64() * 1000.;
+        println!(
+            "PROFILE {name:26} n {n:6}  each {:9.4} ms  per audio second {:8.3} ms",
+            ms / n.max(1) as f64,
+            ms / seconds
+        );
+    };
+    for quiet in [false, true] {
+        if quiet {
+            speech::silence_logs();
+        }
+        let t = Instant::now();
+        let mut voice = crate::voice::Voice::open().context("No voice model")?;
+        let mut n = 0;
+        for block in audio.iter().flat_map(|a| a.chunks_exact(320)) {
+            voice.update(block);
+            n += 1;
+        }
+        report(if quiet { "voice, logs off" } else { "voice, logs on" }, n, t.elapsed());
+    }
+    let t = Instant::now();
+    let mut filter = audio::Resampler::new(48000);
+    let (mut n, mut sum) = (0, 0.);
+    for v in audio.iter().flatten() {
+        for _ in 0..3 {
+            filter.push(*v, |s| sum += s);
+            n += 1;
+        }
+    }
+    std::hint::black_box(sum);
+    report("resample 48 kHz", n, t.elapsed());
+    let t = Instant::now();
+    let mut clips = Vec::new();
+    let mut n = 0;
+    for a in &audio {
+        let mut phrases = audio::Phrases::listening();
+        for block in a.chunks_exact(320).chain(std::iter::repeat_n(&[0.; 320][..], 20)) {
+            n += 1;
+            clips.extend(phrases.feed(block));
+        }
+    }
+    report("phrases incl. voice", n, t.elapsed());
+    let mut model = speech::Model::open(dir)?;
+    let mut lines = Vec::new();
+    for kind in ["draft", "final"] {
+        let mut took = std::time::Duration::ZERO;
+        let mut n = 0;
+        for (clip, _) in clips.iter().filter(|c| c.1 == (kind == "final")) {
+            let budget = speech::draft_budget(clip, kind == "final");
+            let t = Instant::now();
+            lines.extend(model.decode_pass(clip, budget, None)?);
+            took += t.elapsed();
+            n += 1;
+        }
+        report(kind, n, took);
+    }
+    lines.retain(|l| !l.is_empty());
+    lines.sort();
+    lines.dedup();
+    let reader = crate::reading::Reader::open(dir)?;
+    for name in ["words, dictionary cold", "words, warm", "words, cached"] {
+        // The cache holds 256 lines, so a longer list in order never hits it.
+        let some = if name.ends_with("cached") { &lines[..lines.len().min(50)] } else { &lines[..] };
+        if name.ends_with("cached") {
+            some.iter().for_each(|l| drop(reader.words(l)));
+        }
+        let t = Instant::now();
+        some.iter().for_each(|l| drop(std::hint::black_box(reader.words(l))));
+        report(name, some.len(), t.elapsed());
+    }
+    let cues: Vec<_> = (0..1500)
+        .map(|i| crate::cues::Cue {
+            start: i * 3000,
+            end: i * 3000 + 2000,
+            text: lines[i as usize % lines.len()].clone(),
+        })
+        .collect();
+    let mut look = crate::cues::Lookahead::new(cues);
+    let t = Instant::now();
+    for l in &lines {
+        look.reset();
+        std::hint::black_box(look.confirm(l, 0));
+    }
+    report("subtitle search", lines.len(), t.elapsed());
+    unsafe {
+        crate::paint::init();
+        let mut cap = crate::paint::LiveCaption::default();
+        let t = Instant::now();
+        for l in &lines {
+            cap.render(&reader, l, "This is an example of a translation.", 624, 23.);
+        }
+        report("draw caption", lines.len(), t.elapsed());
+    }
+    Ok(())
+}

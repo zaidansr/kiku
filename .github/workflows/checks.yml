@@ -29,6 +29,16 @@ jobs:
           export KOTOBAR_TEST_DIR="$(cygpath -w "$APP")" PATH="$APP:$PATH"
           cargo test --locked -- --test-threads=2
           cargo test --locked --manifest-path translator/Cargo.toml
+      - name: Profile
+        run: |
+          curl -fsSL --retry 5 https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/audio/dev.tar.gz | tar xz
+          curl -fsSL --retry 5 -o dev.tsv https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/dev.tsv
+          python scripts/sweep/prepare.py dev.tsv dev .
+          cargo build --release --locked --features sweep
+          cp target/release/kotobar.exe "$APP/"
+          mkdir -p work
+          MSYS2_ARG_CONV_EXCL='*' "$APP/kotobar.exe" --profile one.txt 2>/dev/null | tee profile.txt || { cat work/failed.txt; exit 1; }
+          grep -q PROFILE profile.txt
       - name: Translator speed and parity
         run: |
           cargo build --release --locked --manifest-path translator/Cargo.toml
@@ -40,14 +50,6 @@ jobs:
           python scripts/sweep/lean.py tr-lean/model
           python scripts/sweep/translate_bench.py refs.json beta9="$old/kotobar_pool.exe" new=tr-new/kotobar_pool.exe lean=tr-lean/kotobar_pool.exe | tee bench.txt
           { echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-  phrases:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          curl -fsSL --retry 5 https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/ja.txt.gz | gunzip > ja.txt
-          python3 scripts/sweep/predict_check.py src/predict.rs ja.txt | tee phrases.txt
   portable:
     strategy:
       fail-fast: false

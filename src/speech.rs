@@ -109,6 +109,13 @@ extern "C" {
     fn whisper_full_get_segment_text(ctx: Ptr, id: i32) -> *const c_char;
     fn whisper_full_get_segment_no_speech_prob(ctx: Ptr, id: i32) -> f32;
     fn whisper_free(ctx: Ptr);
+    fn whisper_log_set(callback: Option<LogCallback>, data: Ptr);
+}
+type LogCallback = unsafe extern "C" fn(level: i32, text: *const c_char, data: Ptr);
+unsafe extern "C" fn discard_log(_: i32, _: *const c_char, _: Ptr) {}
+/// The library formats and writes several lines for every 32 ms of audio.
+pub(crate) fn silence_logs() {
+    unsafe { whisper_log_set(Some(discard_log), std::ptr::null_mut()) }
 }
 pub struct Model {
     ctx: Option<Ptr>,
