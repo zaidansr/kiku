@@ -10,7 +10,7 @@ use windows_sys::Win32::{
 };
 
 const W: i32 = 384;
-const H: i32 = 550;
+const H: i32 = 590;
 const MIN_W: i32 = 280;
 
 fn menu_width(work_w: i32) -> i32 {
@@ -100,6 +100,7 @@ pub struct Menu {
     can_copy: bool,
     reviewing: bool,
     shortcut: Option<String>,
+    subtitles: Option<String>,
     timing: String,
     w: i32,
     x: i32,
@@ -128,6 +129,7 @@ impl Menu {
             can_copy: false,
             reviewing: false,
             shortcut: None,
+            subtitles: None,
             timing: String::new(),
             w: W,
             x: 0,
@@ -148,16 +150,24 @@ impl Menu {
             english.toggle = Some(self.english);
             let mut confirmed = Item::new(8, "Confirmed captions only", 106);
             confirmed.toggle = Some(self.confirmed);
-            self.items.extend([english, confirmed]);
+            let mut subtitles = Item::new(204, "Subtitle file", 146);
+            subtitles.hint = match &self.subtitles {
+                Some(name) if name.chars().count() > 14 => {
+                    format!("{}…  ×", name.chars().take(13).collect::<String>())
+                }
+                Some(name) => format!("{name}  ×"),
+                None => "Open…".into(),
+            };
+            self.items.extend([english, confirmed, subtitles]);
             for (id, label, y) in [
-                (202, "Home", 184),
-                (203, "Saved transcripts", 222),
-                (200, "Revision", 260),
-                (201, "Quiz", 298),
-                (2, "Copy caption", 352),
-                (3, "Return to live captions", 390),
-                (6, "Hide toolbar", 428),
-                (RECENT, "Recent captions", 466),
+                (202, "Home", 224),
+                (203, "Saved transcripts", 262),
+                (200, "Revision", 300),
+                (201, "Quiz", 338),
+                (2, "Copy caption", 392),
+                (3, "Return to live captions", 430),
+                (6, "Hide toolbar", 468),
+                (RECENT, "Recent captions", 506),
             ] {
                 let mut item = Item::new(id, label, y);
                 if id == 2 {
@@ -191,6 +201,7 @@ impl Menu {
         confirmed: bool,
         can_copy: bool,
         reviewing: bool,
+        subtitles: Option<&str>,
     ) {
         if IsWindowVisible(self.hwnd) != 0 {
             self.close();
@@ -209,6 +220,7 @@ impl Menu {
         self.reviewing = reviewing;
         self.shortcut = shortcut.map(str::to_string);
         self.timing = timing;
+        self.subtitles = subtitles.map(str::to_string);
         self.recent = false;
         self.rebuild();
         let mut rect: RECT = zeroed();
@@ -380,9 +392,9 @@ impl Menu {
         } else {
             c.left("Viewing options", 25., 31., 20., INK, true);
             c.left("CAPTIONS", 25., 54., 9., DIM, true);
-            c.rounded(24., 154., wf - 48., 1., 0.5, 0xffe0e5e0);
-            c.left("YOUR WORKSPACE", 25., 171., 9., DIM, true);
-            c.rounded(24., 340., wf - 48., 1., 0.5, 0xffe0e5e0);
+            c.rounded(24., 194., wf - 48., 1., 0.5, 0xffe0e5e0);
+            c.left("YOUR WORKSPACE", 25., 211., 9., DIM, true);
+            c.rounded(24., 380., wf - 48., 1., 0.5, 0xffe0e5e0);
         }
         for (index, r) in self.items.iter().enumerate() {
             if self.hovered == Some(index) {
@@ -403,6 +415,7 @@ impl Menu {
                 let icon = match r.id {
                     1 => Chat,
                     8 => Check,
+                    204 => File,
                     202 => Home,
                     203 => File,
                     200 => Book,
@@ -431,14 +444,14 @@ impl Menu {
                 c.left(&r.hint, wf - 27. - width, r.y as f32 + 18., 11., DIM, false);
             }
         }
-        c.rounded(24., 511., wf - 48., 1., 0.5, 0xffe0e5e0);
+        c.rounded(24., 551., wf - 48., 1., 0.5, 0xffe0e5e0);
         let timing = self
             .timing
             .replace("Caption processing · ", "")
             .replace("Caption processing", "")
             .replace(" median · ", " median / ");
         let status = truncate(&timing, (wf - 54.).max(100.), 10., false, false, false);
-        c.left(&status, 26., 529., 10., DIM, false);
+        c.left(&status, 26., 569., 10., DIM, false);
         c
     }
 }

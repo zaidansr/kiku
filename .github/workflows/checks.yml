@@ -1,0 +1,61 @@
+name: Caption checks
+on:
+  push:
+    branches: [cloud-sweep]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the public Beta 9 runtime
+        run: |
+          curl -fsSL --retry 5 -o app.zip https://github.com/zaidansr/kiku/releases/download/v1.0.0-beta.9/KotoBar-Windows-x64-beta.zip
+          echo "3f041d6d2616ce37906ba0dc4dd87d07b54288123991c5620fa9ee09390bc5e0  app.zip" | sha256sum -c
+          7z x -y -opkg app.zip >/dev/null
+          app=$(dirname "$(find "$PWD/pkg" -name whisper.dll | head -1)")
+          echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Unit tests
+        run: |
+          export KOTOBAR_TEST_DIR="$(cygpath -w "$APP")" PATH="$APP:$PATH"
+          cargo test --locked -- --test-threads=2
+          cargo test --locked --manifest-path translator/Cargo.toml
+      - name: Translator speed and parity
+        run: |
+          cargo build --release --locked --manifest-path translator/Cargo.toml
+          curl -fsSL --retry 5 -o dev.tsv https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/dev.tsv
+          python scripts/sweep/prepare.py dev.tsv dev .
+          pip install -q onnx
+          old="$APP/../translator"
+          for v in new lean; do cp -r "$old" "tr-$v"; cp translator/target/release/kotobar_translate.exe "tr-$v/kotobar_pool.exe"; done
+          python scripts/sweep/lean.py tr-lean/model
+          python scripts/sweep/translate_bench.py refs.json beta9="$old/kotobar_pool.exe" new=tr-new/kotobar_pool.exe lean=tr-lean/kotobar_pool.exe | tee bench.txt
+          { echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  phrases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL --retry 5 https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/mono/ja.txt.gz | gunzip > ja.txt
+          python3 scripts/sweep/predict_check.py src/predict.rs ja.txt | tee phrases.txt
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 native/prepare.py || python native/prepare.py
+      - run: cargo test --locked --manifest-path native/Cargo.toml

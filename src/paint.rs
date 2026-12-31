@@ -1491,7 +1491,7 @@ pub unsafe fn themed_captions(
     requested: f32,
     paper: bool,
 ) -> (Canvas, i32) {
-    let (base, step, size) = readings(words, width, requested, paper);
+    let (base, step, size) = readings(words, usize::MAX, width, requested, paper);
     if en.is_empty() {
         let h = base.h;
         return (base, h);
@@ -1503,7 +1503,10 @@ pub unsafe fn themed_captions(
 
 #[derive(Default)]
 pub struct LiveCaption {
-    words: Option<(String, Vec<Word>)>,
+    /// Predicted words after the caption, drawn dimmed.
+    ghost: String,
+    /// Cache key, words, and how many of them have been heard in full.
+    words: Option<(String, Vec<Word>, usize)>,
     base: Option<((String, i32, f32), Canvas, f32, f32)>,
     translated: Option<(String, Canvas)>,
     #[cfg(test)]
@@ -1520,10 +1523,42 @@ impl LiveCaption {
             .map(|(_, _, step, _)| step.ceil() as i32 + 4)
             .unwrap_or(0)
     }
-    fn ensure_words(&mut self, reader: &crate::reading::Reader, jp: &str) {
-        if !self.words.as_ref().is_some_and(|(text, _)| text == jp) {
-            self.words = Some((jp.to_owned(), reader.words(jp)));
+    pub fn set_ghost(&mut self, ghost: &str) {
+        if self.ghost != ghost {
+            self.ghost = ghost.to_owned();
         }
+    }
+    // A predicted tail gets its own key, so history never archives a guess.
+    fn key(&self, jp: &str) -> String {
+        if self.ghost.is_empty() {
+            jp.to_owned()
+        } else {
+            format!("{jp}\0{}", self.ghost)
+        }
+    }
+    fn ensure_words(&mut self, reader: &crate::reading::Reader, jp: &str) {
+        let key = self.key(jp);
+        if self.words.as_ref().is_some_and(|(text, ..)| *text == key) {
+            return;
+        }
+        // Read the whole line at once: a word split at the boundary would get
+        // the wrong reading.
+        let words = reader.words(&format!("{jp}{}", self.ghost));
+        let solid = if self.ghost.is_empty() {
+            words.len()
+        } else {
+            let count = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+            let heard = count(jp);
+            let mut seen = 0;
+            words
+                .iter()
+                .take_while(|w| {
+                    seen += count(&w[0]);
+                    seen <= heard
+                })
+                .count()
+        };
+        self.words = Some((key, words, solid));
     }
     pub unsafe fn fit_size(
         &mut self,
@@ -1567,19 +1602,20 @@ impl LiveCaption {
         width: i32,
         size: f32,
     ) -> (&Canvas, i32) {
+        let key = self.key(jp);
         if !self
             .base
             .as_ref()
-            .is_some_and(|((text, w, s), ..)| text == jp && *w == width && *s == size)
+            .is_some_and(|((text, w, s), ..)| *text == key && *w == width && *s == size)
         {
             self.ensure_words(reader, jp);
-            let words = &self.words.as_ref().unwrap().1;
-            let (image, step, font) = readings(words, width, size, false);
+            let (_, words, solid) = self.words.as_ref().unwrap();
+            let (image, step, font) = readings(words, *solid, width, size, false);
             #[cfg(test)]
             {
                 self.full_renders += 1;
             }
-            self.base = Some(((jp.to_owned(), width, size), image, step, font));
+            self.base = Some(((key, width, size), image, step, font));
             self.translated = None;
         }
         let (_, base, step, font) = self.base.as_ref().unwrap();
@@ -1598,6 +1634,7 @@ impl LiveCaption {
     }
 }
 
+const GHOST_ALPHA: u32 = 0x73000000;
 struct ReadingsLayout {
     spans: Vec<f32>,
     rows: Vec<(usize, usize, f32)>,
@@ -1665,7 +1702,10 @@ unsafe fn layout_readings(
     }
 }
 
-unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (Canvas, f32, f32) {
+unsafe fn readings(
+    words: &[Word],
+    solid: usize,
+    width: i32, requested: f32, paper: bool) -> (Canvas, f32, f32) {
     let layout = layout_readings(words, width, requested, paper);
     let mut c = Canvas::new(width, layout.height);
     c.paper = paper;
@@ -1695,7 +1735,11 @@ unsafe fn readings(words: &[Word], width: i32, requested: f32, paper: bool) -> (
                     x + layout.spans[i] / 2.,
                     y + layout.step * j as f32,
                     font,
-                    palette[i % 6],
+                    if i < solid {
+                        palette[i % 6]
+                    } else {
+                        palette[i % 6] & 0x00ffffff | GHOST_ALPHA
+                    },
                     j == 0,
                     true,
                 );

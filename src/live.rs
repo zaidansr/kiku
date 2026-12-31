@@ -29,7 +29,32 @@ pub struct Timing {
     pub queued: Instant,
     pub started: Instant,
     pub decoded: Instant,
+    /// Predicted rest of a draft, drawn dimmed until it is heard.
+    pub ghost: String,
 }
+/// A subtitle file shared by the recognizer and the overlay.
+pub struct Subtitles {
+    clock: Instant,
+    lines: Mutex<Option<crate::cues::Lookahead>>,
+}
+impl Default for Subtitles {
+    fn default() -> Self {
+        Self {
+            clock: Instant::now(),
+            lines: Mutex::default(),
+        }
+    }
+}
+impl Subtitles {
+    fn ms(&self, at: Instant) -> i64 {
+        at.saturating_duration_since(self.clock).as_millis() as i64
+    }
+    fn with<T>(&self, f: impl FnOnce(&mut crate::cues::Lookahead) -> Option<T>) -> Option<T> {
+        self.lines.lock().unwrap().as_mut().and_then(f)
+    }
+}
+// Continuous digital silence this long means the player is probably paused.
+const PAUSED_BLOCKS: usize = 40;
 struct Job {
     id: usize,
     epoch: usize,
@@ -577,6 +602,7 @@ fn run_recognizer<F>(
     cancel_tentative: Arc<AtomicUsize>,
     fast_decode: Arc<AtomicBool>,
     reader: Option<crate::reading::Reader>,
+    subtitles: Arc<Subtitles>,
     mut decode: F,
 ) where
     F: FnMut(&[f32], i32, Option<(&AtomicUsize, usize)>) -> anyhow::Result<Option<String>>,
@@ -678,8 +704,9 @@ fn run_recognizer<F>(
                     queued,
                     started,
                     decoded,
+                    ghost: String::new(),
                 };
-                let line = opening_text(rec.text, x.len(), end);
+                let mut line = opening_text(rec.text, x.len(), end);
                 if active.load(Acquire) != id
                     || session_epoch.load(Acquire) != epoch
                     || (!end && confirmed_only.load(Acquire))
@@ -688,6 +715,22 @@ fn run_recognizer<F>(
                 }
                 if !guard.accept(&line, voiced_ms, end, tentative) {
                     continue;
+                }
+                let start = subtitles.ms(due) - (x.len() / 16) as i64 + LEAD_IN_MS;
+                let mut predicted = None;
+                if line.is_empty() {
+                } else if end {
+                    if let Some(text) = subtitles.with(|s| s.confirm(&line, start)) {
+                        line = text;
+                    }
+                    predictor.observe(&line);
+                } else if let Some((said, rest)) = subtitles.with(|s| s.complete(&line, start)) {
+                    predicted = Some(format!("{said}{rest}"));
+                    line = said;
+                    timing.ghost = rest;
+                } else if let Some(full) = predictor.predict_completion(&line) {
+                    timing.ghost = full[line.len()..].to_owned();
+                    predicted = Some(full);
                 }
                 // Preview likely endings while recognition checks for more speech.
                 let likely_end = (x.len() >= 11200
@@ -720,14 +763,6 @@ fn run_recognizer<F>(
                 } else {
                     None
                 };
-                if end && !line.is_empty() {
-                    predictor.observe(&line);
-                }
-                let predicted = if !end && english_on && !likely_end && !pending.has_final() {
-                    predictor.predict_completion(&line)
-                } else {
-                    None
-                };
                 let request = if !line.is_empty()
                     && english_on
                     && immediate.is_none()
@@ -735,7 +770,9 @@ fn run_recognizer<F>(
                 {
                     Some((line.clone(), false))
                 } else {
-                    predicted.map(|p| (p, true))
+                    predicted
+                        .filter(|_| english_on && !likely_end && !pending.has_final())
+                        .map(|p| (p, true))
                 };
                 if end || !line.is_empty() {
                     if end {
@@ -768,6 +805,9 @@ fn run_recognizer<F>(
     }
 }
 
+// Each phrase keeps about 100 ms of sound from before the first word.
+const LEAD_IN_MS: i64 = 100;
+
 fn monotonic_due(last: &mut Option<Instant>, now: Instant) -> Instant {
     let due = match *last {
         Some(prev) if now <= prev => prev + Duration::from_micros(1),
@@ -789,6 +829,7 @@ pub struct Live {
     translate: Arc<TranslateQueue>,
     jobs: Sender<Job>,
     send: EventSender,
+    subtitles: Arc<Subtitles>,
     pub events: Receiver<Event>,
 }
 impl Live {
@@ -798,6 +839,10 @@ impl Live {
         self.translate.clear();
         self.cancel_draft.fetch_add(1, Release);
         self.cancel_tentative.fetch_add(1, Release);
+        self.subtitles.with(|s| {
+            s.reset();
+            None::<()>
+        });
         epoch
     }
     fn tracker(&self, id: usize, epoch: usize) -> FeedTracker {
@@ -858,6 +903,7 @@ impl Live {
             translate: Arc::new(TranslateQueue::default()),
             jobs,
             send,
+            subtitles: Arc::default(),
             events,
         };
         (state, rx)
@@ -876,6 +922,7 @@ impl Live {
         let cancel_tentative = state.cancel_tentative.clone();
         let fast_decode = state.fast_decode.clone();
         let translate = state.translate.clone();
+        let subtitles = state.subtitles.clone();
         let send = state.send.clone();
         thread::spawn(move || {
             let requests = translate.clone();
@@ -929,6 +976,7 @@ impl Live {
                 cancel_tentative,
                 fast_decode,
                 reader,
+                subtitles,
                 |samples, limit, cancel| {
                     let is_final = cancel.is_none();
                     let res = m.decode_pass(samples, limit, is_final, cancel);
@@ -962,6 +1010,7 @@ impl Live {
         let cancel_tentative = state.cancel_tentative.clone();
         let fast_decode = state.fast_decode.clone();
         let translate = state.translate.clone();
+        let subtitles = state.subtitles.clone();
         let send = state.send.clone();
         {
             let requests = translate.clone();
@@ -996,10 +1045,25 @@ impl Live {
                 cancel_tentative,
                 fast_decode,
                 None,
+                subtitles,
                 decode,
             );
         });
         state
+    }
+    pub fn set_subtitles(&self, lines: Option<crate::cues::Lookahead>) {
+        *self.subtitles.lines.lock().unwrap() = lines;
+    }
+    pub fn take_subtitles(&self) -> Option<crate::cues::Lookahead> {
+        self.subtitles.lines.lock().unwrap().take()
+    }
+    pub fn synced(&self) -> bool {
+        self.subtitles.with(|s| Some(s.synced())).unwrap_or(false)
+    }
+    /// The line about to be spoken, when a subtitle file is in step.
+    pub fn upcoming(&self) -> Option<String> {
+        let now = self.subtitles.ms(Instant::now());
+        self.subtitles.with(|s| s.upcoming(now).map(str::to_owned))
     }
     pub fn id(&self) -> usize {
         self.active.load(Acquire)
@@ -1052,15 +1116,29 @@ impl Live {
         let active = self.active.clone();
         let mut tracker = self.tracker(id, epoch);
         let tx = self.send.clone();
+        let subtitles = self.subtitles.clone();
         thread::spawn(move || {
             let mut phrases = audio::Phrases::listening();
             let mut tick = Instant::now();
             let mut last_due: Option<Instant> = None;
+            let mut silent = 0usize;
             let result = audio::capture(id, active, |samples| {
                 if !tracker.is_active() {
                     return;
                 }
                 let due = monotonic_due(&mut last_due, Instant::now());
+                if samples.iter().all(|v| v.abs() < 1e-6) {
+                    silent += 1;
+                    if silent >= PAUSED_BLOCKS {
+                        let blocks = if silent == PAUSED_BLOCKS { silent } else { 1 };
+                        subtitles.with(|s| {
+                            s.silence(blocks as i64 * 20);
+                            None::<()>
+                        });
+                    }
+                } else {
+                    silent = 0;
+                }
                 if tick.elapsed().as_millis() > 80 {
                     let peak = samples.iter().fold(0f32, |a, b| a.max(b.abs()));
                     let _ = tx.send(Event::Level(id, (peak * 5.).min(1.)));

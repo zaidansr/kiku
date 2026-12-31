@@ -2,6 +2,7 @@
 mod archive;
 mod audio;
 mod check;
+mod cues;
 #[path = "../browser/src/dialogue.rs"]
 mod dialogue;
 mod live;

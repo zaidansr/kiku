@@ -1,5 +1,14 @@
 #[path = "../../src/reading.rs"]
 mod reading;
+// Shared caption prediction must keep building on every platform.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../src/cues.rs"]
+mod cues;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../src/predict.rs"]
+mod predict;
 use flate2::read::GzDecoder;
 use std::{
     ffi::{c_char, CStr, CString},

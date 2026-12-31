@@ -22,24 +22,15 @@ const COMMON_PREFIXES: &[(&str, &str)] = &[
     ("行ってらっ", "行ってらっしゃい"),
     ("いってらっ", "いってらっしゃい"),
     ("いただきま", "いただきます"),
-    ("ごちそうさ", "ごちそうさまでした"),
     ("おやすみな", "おやすみなさい"),
     ("ごめんなさ", "ごめんなさい"),
     ("すみませ", "すみません"),
-    ("お願いい", "お願いいたします"),
     ("お願いしま", "お願いします"),
-    ("大丈夫です", "大丈夫ですか？"),
-    ("どうしたん", "どうしたの？"),
-    ("何があった", "何があったの？"),
-    ("何してる", "何してるの？"),
-    ("なにしてる", "なにしてるの？"),
-    ("どういうこ", "どういうこと？"),
     ("信じられな", "信じられない"),
     ("分かりまし", "分かりました"),
     ("わかりまし", "わかりました"),
     ("分かりませ", "分かりません"),
     ("わかりませ", "わかりません"),
-    ("そうかもしれ", "そうかもしれない"),
     ("お疲れ様で", "お疲れ様です"),
     ("失礼しま", "失礼します"),
     ("初めまし", "初めまして"),
@@ -82,32 +73,38 @@ impl Predictor {
         self.history.front().map(String::as_str)
     }
 
-    /// Given a partial mid-utterance draft, predict the full line if either:
-    /// 1) The same prefix (>= 4 chars) was already confirmed in this session, or
-    /// 2) It matches a high-confidence spoken Japanese dialogue prefix.
+    /// Given a partial draft, predict the full line. The guess is shown to the
+    /// viewer, so stay quiet unless every known continuation agrees:
+    /// 1) lines confirmed this session that begin the same way, once at least
+    ///    a third of the line has been heard, or
+    /// 2) set phrases with only one usual ending.
     pub fn predict_completion(&self, draft: &str) -> Option<String> {
-        let trimmed = draft.trim();
-        let char_len = trimmed.chars().count();
-        if char_len < 3 {
+        let draft = draft.trim();
+        let heard = draft.chars().count();
+        if heard < 3 {
             return None;
         }
-        // 1. Check episode-local memory first (handles character names, catchphrases, repeated lines).
-        if char_len >= 4 {
-            for past in &self.history {
-                if past.len() > trimmed.len() && past.starts_with(trimmed) {
-                    return Some(past.clone());
-                }
+        if heard >= 4 {
+            let mut known = self
+                .history
+                .iter()
+                .filter(|past| past.len() > draft.len() && past.starts_with(draft));
+            if let Some(line) = known.next() {
+                let agreed = known.all(|other| bare(other) == bare(line));
+                return (agreed && heard * 3 >= line.chars().count()).then(|| line.clone());
             }
         }
-        // 2. Check high-confidence spoken Japanese prefix completions.
-        for &(prefix, full) in COMMON_PREFIXES {
-            if trimmed.starts_with(prefix) && full.len() > trimmed.len() && full.starts_with(trimmed)
-            {
-                return Some(full.to_owned());
-            }
-        }
-        None
+        COMMON_PREFIXES
+            .iter()
+            .find(|(prefix, full)| {
+                draft.starts_with(prefix) && full.len() > draft.len() && full.starts_with(draft)
+            })
+            .map(|(_, full)| (*full).to_owned())
     }
+}
+
+fn bare(line: &str) -> &str {
+    line.trim_end_matches(['。', '！', '？', '!', '?', '…'])
 }
 
 #[cfg(test)]
@@ -131,6 +128,19 @@ mod tests {
         );
         // Already complete -> no redundant prediction.
         assert_eq!(p.predict_completion("おはようございます"), None);
+    }
+
+    #[test]
+    fn stays_quiet_when_the_ending_is_not_certain() {
+        let mut p = Predictor::default();
+        assert_eq!(p.predict_completion("大丈夫です"), None);
+        p.observe("今日は学校に行きます。");
+        assert_eq!(p.predict_completion("今日は学校").as_deref(), Some("今日は学校に行きます。"));
+        p.observe("今日は学校を休みます。");
+        assert_eq!(p.predict_completion("今日は学校"), None);
+        // Four characters say little about a long line.
+        p.observe("それからみんなで山の上にある古い神社まで歩いた。");
+        assert_eq!(p.predict_completion("それから"), None);
     }
 
     #[test]

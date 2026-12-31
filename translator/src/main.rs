@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 use ort::{
-    session::{Session, SessionInputValue},
+    session::{run_options::{HasSelectedOutputs, OutputSelector, RunOptions}, Session, SessionInputValue},
     value::{DynValue, Tensor},
 };
 use sentencepiece_rs::SentencePieceProcessor;
@@ -19,6 +19,9 @@ struct Translator {
     decoder: Session,
     first_names: Vec<String>,
     decoder_names: Vec<String>,
+    // Without word alignment, skip the cross-attention outputs.
+    first_text: RunOptions<HasSelectedOutputs>,
+    decoder_text: RunOptions<HasSelectedOutputs>,
     sp: SentencePieceProcessor,
     ids: HashMap<String, i64>,
     pieces: Vec<String>,
@@ -72,11 +75,20 @@ impl Translator {
             }
             let first = first.join().unwrap()?;
             let decoder = decoder.join().unwrap()?;
-            let first_names = first.outputs.iter().map(|o| o.name.clone()).collect();
-            let decoder_names = decoder.outputs.iter().map(|o| o.name.clone()).collect();
+            let names = |s: &Session| s.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+            let first_names = names(&first);
+            let decoder_names = names(&decoder);
+            let text_only = |names: &[String]| {
+                let outputs = names
+                    .iter()
+                    .fold(OutputSelector::no_default(), |s, name| s.with(name));
+                Ok::<_, ort::Error>(RunOptions::new()?.with_outputs(outputs))
+            };
             Ok(Self {
                 head: head::Head::load(model.join("head.bin"), &pieces)?,
                 encoder: encoder.join().unwrap()?,
+                first_text: text_only(&first_names[..25])?,
+                decoder_text: text_only(&decoder_names[..13])?,
                 first,
                 decoder,
                 first_names,
@@ -134,10 +146,15 @@ impl Translator {
                 input.extend(cache.iter().map(|v| SessionInputValue::from(v.view())));
             }
 
-            let mut out = if step == 0 {
-                self.first.run(input.as_slice())?
-            } else {
-                self.decoder.run(input.as_slice())?
+            let mut out = match (step == 0, align) {
+                (true, true) => self.first.run(input.as_slice())?,
+                (false, true) => self.decoder.run(input.as_slice())?,
+                (true, false) => self
+                    .first
+                    .run_with_options(input.as_slice(), &self.first_text)?,
+                (false, false) => self
+                    .decoder
+                    .run_with_options(input.as_slice(), &self.decoder_text)?,
             };
             let (_, scores) = out[0].try_extract_raw_tensor::<f32>()?;
             id = self.head.best(scores);

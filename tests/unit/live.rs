@@ -1128,6 +1128,51 @@ mod simulated_pipeline_tests {
     }
 
     #[test]
+    fn subtitles_correct_captions_and_predict_the_rest() {
+        let live = Live::simulated(
+            |samples, _, _| {
+                Ok(Some(
+                    match samples[0] as usize {
+                        1 => "毒殺騒ぎの黒幕は誰か",
+                        2 => "クスリを持って",
+                        3 => "クスリを持ってきて下さい",
+                        _ => "全然違う話",
+                    }
+                    .into(),
+                ))
+            },
+            |_, line| Some(Ok(format!("en:{line}"))),
+        );
+        wait_ready(&live);
+        live.set_subtitles(Some(crate::cues::Lookahead::new(crate::cues::parse(
+            "00:01.000 --> 00:03.000\n毒殺騒ぎの黒幕は誰だ？\n\n00:05.000 --> 00:07.000\n薬を持ってきてください\n",
+        ))));
+        let epoch = live.activate(1);
+        let mut feed = live.tracker(1, epoch);
+        // Say the first cue at an arbitrary moment; `due` is the end of the clip.
+        let origin = Instant::now();
+        let at = |ms: u64, blocks: u64| origin + Duration::from_millis(ms + blocks * 20 - 100);
+        assert!(feed.submit(ordinary_audio(1., 60), true, at(1000, 60)));
+        let first = recv_caption(&live, Duration::from_secs(1)).unwrap();
+        assert_eq!((first.1.as_str(), first.2), ("毒殺騒ぎの黒幕は誰か", true));
+        assert!(live.synced());
+
+        assert!(feed.submit(ordinary_audio(2., 40), false, at(5000, 40)));
+        let draft = recv_caption(&live, Duration::from_secs(1)).unwrap();
+        assert_eq!((draft.1.as_str(), draft.2), ("薬を持って", false));
+        assert_eq!(draft.3.ghost, "きてください");
+
+        assert!(feed.submit(ordinary_audio(3., 70), true, at(5000, 70)));
+        let end = recv_caption(&live, Duration::from_secs(1)).unwrap();
+        assert_eq!((end.1.as_str(), end.2), ("薬を持ってきてください", true));
+        assert!(end.3.ghost.is_empty());
+
+        // A new session may be a different scene, so it must find its place again.
+        live.activate(2);
+        assert!(!live.synced());
+    }
+
+    #[test]
     fn queued_stale_tentative_cancelled_before_decode_preserves_final_priority() {
         let (entered_tx, entered_rx) = channel();
         let (release_tx, release_rx) = channel::<()>();

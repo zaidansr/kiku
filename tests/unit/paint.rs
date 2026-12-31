@@ -388,7 +388,7 @@ fn long_fields_stay_inside_paper_and_overlay() {
         ];
         for paper in [true, false] {
             for width in [198, 480] {
-                let (base, step, font) = readings(std::slice::from_ref(&word), width, 23., paper);
+                let (base, step, font) = readings(std::slice::from_ref(&word), usize::MAX, width, 23., paper);
                 let text = format!("{}  —  {}  now.", "W".repeat(63), "長い文章です".repeat(5));
                 let lines = wrap_lines(&text, 20, |part| {
                     base.text(part, 0., 0., font, 0, true, true) <= width as f32 - 20.
@@ -494,3 +494,38 @@ fn live_caption_english_reserve_and_wrapping_preview() {
     }
 }
 
+#[test]
+fn predicted_words_are_dimmed_and_never_archived() {
+    let reader = crate::reading::Reader::open(&test_asset_dir()).unwrap();
+    unsafe {
+        init();
+        let strongest = |image: &Canvas| {
+            GdipFlush(image.g, 1);
+            let data =
+                std::slice::from_raw_parts(image.pixels, (image.w * image.h * 4) as usize);
+            data.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).max().unwrap()
+        };
+        let mut cap = LiveCaption::default();
+        let (full, _) = cap.render(&reader, "薬を持ってきてください", "", WIDTH, 23.);
+        let (bright, width) = (strongest(full), full.w);
+        cap.set_ghost("きてください");
+        let (part, _) = cap.render(&reader, "薬を持って", "", WIDTH, 23.);
+        assert_eq!(part.w, width);
+        if let Some(path) = std::env::var_os("KOTOBAR_STUDY_PREVIEW") {
+            part.export(std::path::Path::new(&path).join("ghost.raw")).unwrap();
+        }
+        let solid = cap.words.as_ref().unwrap();
+        assert!(solid.2 > 0 && solid.2 < solid.1.len());
+
+        // A whole upcoming line is dim from start to finish.
+        cap.set_ghost("薬を持ってきてください");
+        let (next, _) = cap.render(&reader, "", "", WIDTH, 23.);
+        assert!(strongest(next) < bright);
+
+        cap.set_ghost("きてください");
+        cap.render(&reader, "薬を持って", "", WIDTH, 23.);
+        let mut sidebar = Sidebar::default();
+        sidebar.archive(&mut cap, Some(&("薬を持って".into(), String::new())), "次");
+        assert!(sidebar.cards.is_empty());
+    }
+}

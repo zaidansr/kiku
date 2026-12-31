@@ -20,22 +20,23 @@
                     .export(std::path::Path::new(&path).join("menu.raw"))
                     .unwrap();
             }
-            assert_eq!(m.hit(55, 370), None);
-            assert_eq!(m.hit(55, 408), None);
+            assert_eq!(m.hit(55, 410), None);
+            assert_eq!(m.hit(55, 448), None);
             m.can_copy = true;
             m.reviewing = true;
             m.rebuild();
             for (y, id) in [
                 (84, 1),
                 (124, 8),
-                (202, 202),
-                (240, 203),
-                (278, 200),
-                (316, 201),
-                (370, 2),
-                (408, 3),
-                (446, 6),
-                (484, RECENT),
+                (164, 204),
+                (242, 202),
+                (280, 203),
+                (318, 200),
+                (356, 201),
+                (410, 2),
+                (448, 3),
+                (486, 6),
+                (524, RECENT),
             ] {
                 let index = m.hit(60, y).unwrap();
                 assert_eq!(m.items[index].id, id);

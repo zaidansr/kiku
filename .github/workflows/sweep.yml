@@ -2,6 +2,8 @@ name: Caption accuracy sweep
 on:
   push:
     branches: [cloud-sweep]
+    # Sweeps take hours. Change this file to start the next round.
+    paths: [scripts/sweep/round.txt]
   workflow_dispatch:
 permissions:
   contents: read

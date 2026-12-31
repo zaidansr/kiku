@@ -581,6 +581,7 @@ fn error_stop_blocks_following_queued_session_events() {
         queued: now,
         started: now,
         decoded: now,
+        ghost: String::new(),
     };
     let batch = vec![
         Event::Error(1, "capture failed".into()),
@@ -741,7 +742,9 @@ impl EngineState {
             return false;
         }
         let enabled = live.translate();
+        let subtitles = live.take_subtitles();
         *live = create();
+        live.set_subtitles(subtitles);
         if !enabled {
             live.flip();
         }
@@ -785,6 +788,74 @@ fn overlay_timeout(
         }
     }
     wait
+}
+// Japanese subtitle files are often Shift-JIS or UTF-16 rather than UTF-8.
+fn decode_subtitles(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    let wide = |pair: fn([u8; 2]) -> u16| {
+        let units: Vec<_> = bytes[2..].chunks_exact(2).map(|b| pair([b[0], b[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return wide(u16::from_le_bytes);
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return wide(u16::from_be_bytes);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut out = vec![0u16; bytes.len()];
+    let n = unsafe {
+        MultiByteToWideChar(932, 0, bytes.as_ptr(), bytes.len() as i32, out.as_mut_ptr(), out.len() as i32)
+    };
+    String::from_utf16_lossy(&out[..n.max(0) as usize])
+}
+#[test]
+fn subtitle_encodings() {
+    let sjis = [0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd];
+    assert_eq!(decode_subtitles(&sjis), "こんにちは");
+    assert_eq!(decode_subtitles("猫".as_bytes()), "猫");
+    assert_eq!(decode_subtitles(&[0xff, 0xfe, 0x2b, 0x73]), "猫");
+    assert_eq!(decode_subtitles(&[0xfe, 0xff, 0x73, 0x2b]), "猫");
+}
+unsafe fn open_subtitles(owner: HWND) -> Result<Option<(String, Vec<crate::cues::Cue>)>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut name = vec![0u16; 32768];
+    let filter = wide("Subtitles (*.srt;*.vtt;*.ass)\0*.srt;*.vtt;*.ass;*.ssa\0");
+    let title = wide("Open Japanese subtitles for what you are watching");
+    let mut dlg: OPENFILENAMEW = zeroed();
+    dlg.lStructSize = std::mem::size_of_val(&dlg) as u32;
+    dlg.hwndOwner = owner;
+    dlg.lpstrFile = name.as_mut_ptr();
+    dlg.nMaxFile = name.len() as u32;
+    dlg.lpstrFilter = filter.as_ptr();
+    dlg.nFilterIndex = 1;
+    dlg.lpstrTitle = title.as_ptr();
+    dlg.Flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_EXPLORER | OFN_HIDEREADONLY;
+    if GetOpenFileNameW(&mut dlg) == 0 {
+        let code = CommDlgExtendedError();
+        ensure!(code == 0, "Could not open the file picker ({code}).");
+        return Ok(None);
+    }
+    let end = name.iter().position(|&c| c == 0).unwrap_or(0);
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&name[..end]));
+    ensure!(
+        std::fs::metadata(&path)?.len() <= 8 << 20,
+        "That file is too large to be subtitles."
+    );
+    let cues = crate::cues::parse(&decode_subtitles(&std::fs::read(&path)?));
+    let japanese = cues
+        .iter()
+        .filter(|c| c.text.chars().any(|c| matches!(c, 'ぁ'..='ヿ')))
+        .count();
+    ensure!(
+        japanese * 2 > cues.len(),
+        "No Japanese subtitles found. Choose an SRT, VTT or ASS file with Japanese text."
+    );
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    Ok(Some((name, cues)))
 }
 pub unsafe fn run(dir: PathBuf) -> Result<()> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -897,6 +968,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
     } else {
         Row::default()
     };
+    // The predicted rest of the caption, or the whole next line when
+    // `ahead` is set because nobody has started saying it.
+    let mut ghost = String::new();
+    let mut ahead = false;
+    let mut subtitle_name: Option<String> = None;
     let mut last = None::<Instant>;
     let mut dirty = true;
     let mut changed = true;
@@ -1021,6 +1097,11 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                     if confirmed && !end {
                         continue;
                     }
+                    if ghost != timing.ghost {
+                        ghost.clone_from(&timing.ghost);
+                        changed |= review.is_none();
+                    }
+                    ahead = false;
                     let key = CaptionId(n, timing.due);
                     shown_id = Some(key);
                     if s != shown.0 || !draft {
@@ -1125,6 +1206,31 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 _ => {}
             }
         }
+        // Show the next subtitle just before it is spoken. Leave a finished
+        // caption up for a moment first; it stays readable in the history.
+        let next_line = (overlay
+            && live.id() != 0
+            && !confirmed
+            && review.is_none()
+            && (shown.0.is_empty() || !draft)
+            && last.is_none_or(|t| t.elapsed() >= Duration::from_millis(700)))
+        .then(|| live.upcoming())
+        .flatten();
+        if let Some(line) = next_line {
+            if !ahead || ghost != line {
+                ghost = line;
+                ahead = true;
+                shown = Row::default();
+                shown_id = None;
+                draft = false;
+                last = None;
+                changed = true;
+            }
+        } else if ahead {
+            ghost.clear();
+            ahead = false;
+            changed = true;
+        }
         use crate::study::Action;
         let mut action = study.poll(&reader, &history);
         if let Some(rows) = library.poll() {
@@ -1187,6 +1293,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                         shown = Row::default();
                         shown_id = None;
                         draft = false;
+                        ghost.clear();
                         last = None;
                     } else if hit == Control::Listen {
                         live.stop();
@@ -1209,6 +1316,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                             confirmed,
                             !review.as_ref().unwrap_or(&shown).0.is_empty(),
                             review.is_some(),
+                            subtitle_name.as_deref(),
                         )
                     }
                     match selected.unwrap_or(0) {
@@ -1259,6 +1367,22 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                                 .trim(),
                             );
                         }
+                        204 if subtitle_name.is_some() => {
+                            live.set_subtitles(None);
+                            subtitle_name = None;
+                            ghost.clear();
+                            ahead = false;
+                            notice = Some((Instant::now(), "Subtitles off".into()));
+                        }
+                        204 => match open_subtitles(bar) {
+                            Ok(Some((name, cues))) => {
+                                notice = Some((Instant::now(), format!("{} lines", cues.len())));
+                                live.set_subtitles(Some(crate::cues::Lookahead::new(cues)));
+                                subtitle_name = Some(name);
+                            }
+                            Ok(None) => {}
+                            Err(e) => error(&e.to_string()),
+                        },
                         203 => action = Action::Transcripts,
                         202 => action = Action::Home,
                         mode @ (200 | 201) => {
@@ -1339,6 +1463,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 shown = Row::default();
                 shown_id = None;
                 draft = false;
+                ghost.clear();
                 last = None;
                 history_cache = None;
             }
@@ -1382,6 +1507,7 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             shown = Row::default();
             shown_id = None;
             draft = false;
+            ghost.clear();
             changed = true;
         }
         let mut rect = zeroed();
@@ -1497,7 +1623,9 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
                 sidebar.archive(&mut current_cache, history.last(), &row.0);
             }
             let active_width = WIDTH.min((r.right - r.left).max(1));
-            let has_live = !hide && !row.0.is_empty();
+            current_cache.set_ghost(if review.is_none() { &ghost } else { "" });
+            let has_live =
+                !hide && (!row.0.is_empty() || (review.is_none() && !ghost.is_empty()));
             let en = if live.translate() { row.1.as_str() } else { "" };
             let mut live_h = 0;
             let mut live_slot_h = 0;
@@ -1628,12 +1756,14 @@ pub unsafe fn run(dir: PathBuf) -> Result<()> {
             menu.raise_if_open();
         }
         if !changed && !has_pending_keys() {
-            live.wait_input(overlay_timeout(
+            let wait = overlay_timeout(
                 Instant::now(),
                 last,
                 notice.as_ref().map(|(t, _)| *t),
                 recorder.active(),
-            ));
+            );
+            // Upcoming lines appear on time, not in response to an event.
+            live.wait_input(if live.synced() { wait.min(80) } else { wait });
         }
     }
     finish(&mut recorder);
