@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - name: Convert DeNA's dialogue model
         run: |
           set -euo pipefail
@@ -42,10 +44,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: haas15-int8, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int8.tar.bz2" }
-          - { name: haas15-int4, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.5-int4.tar.bz2" }
-          - { name: haas10-int8, url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-haas-ja-v1.0-int8.tar.bz2" }
           - { name: parakeet-dena, url: dena }
+    needs: dena
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +62,7 @@ jobs:
           pip install -q sherpa-onnx numpy onnx
           mkdir -p model work
           if [ "$URL" = dena ]; then
-            for i in $(seq 90); do gh run download ${{ github.run_id }} -R ${{ github.repository }} -n dena -D model 2>/dev/null && break; sleep 20; done
+            gh run download ${{ github.run_id }} -R ${{ github.repository }} -n dena -D model
           elif [ "$URL" = reazon ]; then
             b=https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/main
             for f in encoder-epoch-99-avg-1.int8.onnx decoder-epoch-99-avg-1.int8.onnx joiner-epoch-99-avg-1.int8.onnx tokens.txt; do curl -fsSL --retry 5 -o model/$f $b/$f; done
@@ -97,3 +97,5 @@ jobs:
           pip install -q fugashi unidic-lite
           python3 scripts/sweep/compare.py kit/refs.json results/*.jsonl | tee report.txt
           { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: report, path: "report.txt\nkit/refs.json" }
